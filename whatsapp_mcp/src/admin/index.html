@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WhatsApp MCP</title>
+  <link rel="stylesheet" href="./admin.css">
+  <script src="./admin.js" type="module"></script>
+</head>
+<body>
+<main>
+  <h1>WhatsApp MCP</h1>
+  <section aria-label="WhatsApp accounts">
+    <form id="add-account">
+      <label for="name">New account name</label>
+      <div class="row">
+        <input id="name" name="name" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="CBPersonal">
+        <button type="submit">Link account</button>
+      </div>
+    </form>
+    <p id="notice" role="status"></p>
+    <div id="credential" hidden>
+      <p>Copy the MCP bearer token for <strong id="token-account"></strong> now. To get a new token later, rotate it.</p>
+      <output id="token" tabindex="0"></output>
+      <button id="dismiss" type="button">Dismiss</button>
+    </div>
+  </section>
+
+  <section id="account" hidden>
+    <h2>Account settings</h2>
+    <label for="accounts">Account</label>
+    <select id="accounts"></select>
+    <dl>
+      <div><dt>MCP path</dt><dd><code id="endpoint"></code></dd></div>
+      <div><dt>Status</dt><dd id="state"></dd></div>
+    </dl>
+    <div id="pairing" hidden>
+      <p>On your phone, open WhatsApp, then Linked Devices, and scan this code.</p>
+      <img id="pairing-qr" alt="WhatsApp linked-device pairing QR code" width="240" height="240">
+    </div>
+    <form id="account-policy">
+      <label for="default-policy">Default chat access</label>
+      <select id="default-policy">
+        <option value="block">Block all</option>
+        <option value="allow">Allow all</option>
+      </select>
+      <label class="check"><input id="allow-send" type="checkbox"> Allow sending messages</label>
+      <label class="check"><input id="allow-create-group" type="checkbox"> Allow creating groups</label>
+      <div class="row">
+        <button type="submit">Save settings</button>
+        <button id="rotate" class="secondary" type="button">Rotate MCP token</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="chat-settings" hidden>
+    <h2>Chat exceptions</h2>
+    <form id="chat-rule">
+      <label for="chat-id">WhatsApp chat or contact ID</label>
+      <div class="row">
+        <input id="chat-id" required maxlength="160">
+        <select id="chat-rule-policy" aria-label="Chat access rule">
+          <option value="allow">Allow</option>
+          <option value="block">Block</option>
+          <option value="">Use account default</option>
+        </select>
+        <button type="submit">Save exception</button>
+      </div>
+    </form>
+    <div class="row browse">
+      <label for="chat-query">Find synced chats and contacts</label>
+      <input id="chat-query" type="search" maxlength="200">
+      <button id="refresh-chats" class="secondary" type="button">Refresh chats</button>
+    </div>
+    <ul id="chats"></ul>
+    <div class="row">
+      <button id="previous-page" class="secondary" type="button" disabled>Previous page</button>
+      <button id="next-page" class="secondary" type="button" disabled>Next page</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>

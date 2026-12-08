@@ -1,0 +1,194 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+export const isChatId = id => typeof id === 'string'
+  && id.length <= 160
+  && /^[a-z0-9._-]+@(s\.whatsapp\.net|g\.us|lid)$/.test(id)
+
+export const isParticipantId = id => isChatId(id) && !id.endsWith('@g.us')
+const hashToken = token => createHash('sha256').update(token).digest()
+
+export function issueToken() {
+  const token = randomBytes(32).toString('base64url')
+  return { token, digest: hashToken(token) }
+}
+
+export function acceptsToken(header, digest) {
+  const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(header ?? '')
+  return match !== null && timingSafeEqual(hashToken(match[1]), digest)
+}
+
+export function openCatalog(dataDir) {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(dataDir, 'accounts.sqlite'))
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+      slug TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      digest BLOB NOT NULL,
+      defaultPolicy TEXT NOT NULL DEFAULT 'block',
+      allowSend INTEGER NOT NULL DEFAULT 0,
+      allowCreateGroup INTEGER NOT NULL DEFAULT 0
+    );
+  `)
+  return {
+    read: () => db.prepare('SELECT * FROM accounts ORDER BY slug').all(),
+    add: ({ slug, name, digest }) =>
+      db.prepare('INSERT INTO accounts (slug, name, digest) VALUES (?, ?, ?)').run(slug, name, digest),
+    save: ({ slug, defaultPolicy, allowSend, allowCreateGroup, digest }) =>
+      db.prepare(`
+        UPDATE accounts SET defaultPolicy = ?, allowSend = ?, allowCreateGroup = ?, digest = ?
+        WHERE slug = ?
+      `).run(defaultPolicy, Number(allowSend), Number(allowCreateGroup), digest, slug),
+    close: () => db.close(),
+  }
+}
+
+function applyBatch(db, items, apply) {
+  db.exec('BEGIN')
+  try {
+    for (const item of items) apply(item)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function openAccountStore(accountDir) {
+  mkdirSync(accountDir, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(accountDir, 'data.sqlite'))
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE IF NOT EXISTS messages (
+      chatId TEXT NOT NULL, id TEXT NOT NULL, senderId TEXT, text TEXT,
+      timestamp INTEGER NOT NULL, fromMe INTEGER NOT NULL, mediaType TEXT,
+      PRIMARY KEY (chatId, id)
+    );
+    CREATE INDEX IF NOT EXISTS messages_by_chat_time ON messages (chatId, timestamp DESC, id);
+    CREATE TABLE IF NOT EXISTS chat_policy (id TEXT PRIMARY KEY, policy TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS aliases (lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS aliases_by_pn ON aliases (pn);
+  `)
+
+  const putChat = db.prepare(`
+    INSERT INTO chats (id, name) VALUES (?, ?)
+    ON CONFLICT (id) DO UPDATE SET name = coalesce(excluded.name, chats.name)
+  `)
+  const putContact = db.prepare(`
+    INSERT INTO contacts (id, name) VALUES (?, ?)
+    ON CONFLICT (id) DO UPDATE SET name = coalesce(excluded.name, contacts.name)
+  `)
+  const putMessage = db.prepare(`
+    INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (chatId, id) DO UPDATE SET
+      senderId = coalesce(excluded.senderId, messages.senderId),
+      text = coalesce(excluded.text, messages.text),
+      mediaType = coalesce(excluded.mediaType, messages.mediaType)
+  `)
+  const putAlias = db.prepare(`
+    INSERT INTO aliases (lid, pn) VALUES (?, ?)
+    ON CONFLICT (lid) DO UPDATE SET pn = excluded.pn
+    WHERE aliases.pn = excluded.pn
+  `)
+  const canonical = id => db.prepare('SELECT pn FROM aliases WHERE lid = ?').get(id)?.pn ?? id
+
+  // A block on either address wins. Before a mapping arrives, either address can have a rule.
+  const policyById = db.prepare(`
+    SELECT policy FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
+    ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1
+  `)
+  const getPolicy = id => {
+    const key = canonical(id)
+    return policyById.get(key, key)?.policy ?? null
+  }
+
+  const putPolicy = db.prepare(`
+    INSERT INTO chat_policy (id, policy) VALUES (?, ?)
+    ON CONFLICT (id) DO UPDATE SET policy = excluded.policy
+  `)
+  const deletePolicies = db.prepare(`
+    DELETE FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
+  `)
+
+  function allowedRows(source, { query, limit, offset }, defaultPolicy, administrative = false) {
+    // Filter before pagination, so neither the results nor page boundaries reveal blocked rows.
+    const sql = `
+      WITH canonical_rows AS (
+        SELECT coalesce(aliases.pn, source.id) AS id, max(source.name) AS name
+        FROM (${source}) AS source LEFT JOIN aliases ON aliases.lid = source.id
+        GROUP BY coalesce(aliases.pn, source.id)
+      ),
+      results AS (
+        SELECT id, name, (
+          SELECT policy FROM chat_policy
+          WHERE chat_policy.id = canonical_rows.id OR chat_policy.id IN (
+            SELECT lid FROM aliases WHERE pn = canonical_rows.id
+          )
+          ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1
+        ) AS policy FROM canonical_rows
+      )
+      SELECT id, name${administrative ? ', policy' : ''} FROM results
+      WHERE (instr(lower(id), lower(?)) > 0 OR instr(lower(coalesce(name, '')), lower(?)) > 0)
+      ${administrative ? '' : "AND coalesce(policy, ?) = 'allow'"}
+      ORDER BY lower(coalesce(name, id)), id LIMIT ? OFFSET ?
+    `
+    const args = administrative ? [query, query, limit, offset] : [query, query, defaultPolicy, limit, offset]
+    return db.prepare(sql).all(...args)
+  }
+
+  return {
+    canonical,
+    getPolicy,
+    setPolicy(id, rule) {
+      const key = canonical(id)
+      applyBatch(db, [rule], value => {
+        deletePolicies.run(key, key)
+        if (value !== null) putPolicy.run(key, value)
+      })
+    },
+    saveChats: items => applyBatch(db, items, ({ id, name }) => {
+      if (isChatId(id)) putChat.run(id, name ?? null)
+    }),
+    saveContacts: items => applyBatch(db, items, ({ id, name }) => {
+      if (isParticipantId(id)) putContact.run(id, name ?? null)
+    }),
+    saveMessages: items => applyBatch(db, items, message => {
+      if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
+      putChat.run(message.chatId, null)
+      putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
+        message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null)
+    }),
+    saveAliases: items => applyBatch(db, items, ({ lid, pn }) => {
+      if (isParticipantId(lid) && lid.endsWith('@lid') && isParticipantId(pn) && pn.endsWith('@s.whatsapp.net')) {
+        putAlias.run(lid, pn)
+      }
+    }),
+    listChats: (page, defaultPolicy) => allowedRows('SELECT id, name FROM chats', page, defaultPolicy),
+    listContacts: (page, defaultPolicy) => allowedRows('SELECT id, name FROM contacts', page, defaultPolicy),
+    listPolicyCandidates: page => allowedRows(`
+      SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
+      UNION ALL SELECT id, NULL FROM chat_policy
+    `, page, null, true),
+    readMessages(id, { query, limit, offset }) {
+      const key = canonical(id)
+      const rows = db.prepare(`
+        WITH candidates AS (
+          SELECT id, ? AS chatId, messages.senderId, text, timestamp, fromMe, mediaType,
+                 row_number() OVER (PARTITION BY id ORDER BY timestamp DESC, messages.chatId) AS rank
+          FROM messages
+          WHERE (messages.chatId = ? OR messages.chatId IN (SELECT lid FROM aliases WHERE pn = ?))
+        )
+        SELECT id, chatId, senderId, text, timestamp, fromMe, mediaType FROM candidates
+        WHERE rank = 1 AND instr(lower(coalesce(text, '')), lower(?)) > 0
+        ORDER BY timestamp DESC, id LIMIT ? OFFSET ?
+      `).all(key, key, key, query, limit, offset)
+      return rows.map(row => ({ ...row, fromMe: Boolean(row.fromMe) }))
+    },
+    close: () => db.close(),
+  }
+}

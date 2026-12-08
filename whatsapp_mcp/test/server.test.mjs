@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+import { startServers } from '../src/server.mjs';
+
+const ALICE = '15550000101@s.whatsapp.net';
+const BOB = '15550000102@s.whatsapp.net';
+const ALICE_LID = '100001@lid';
+const FAMILY = '100000001@g.us';
+const GROUP = '100000002@g.us';
+const historyTimestamp = Date.UTC(2025, 11, 1);
+
+function fakeWhatsApp() {
+  const adapters = new Map();
+
+  function adapterFactory({ slug, ...events }) {
+    const calls = [];
+    const adapter = {
+      events,
+      calls,
+      async start() {
+        events.onStatus({ state: 'connected' });
+      },
+      async stop() {},
+      async sendMessage(chatId, message) {
+        calls.push({ tool: 'send_message', chatId, message });
+        return { id: 'sent-message' };
+      },
+      async createGroup(subject, participantIds) {
+        calls.push({ tool: 'create_group', subject, participantIds });
+        return {
+          id: GROUP,
+          participants: participantIds.map((id) => ({ id, status: '200' })),
+        };
+      },
+    };
+    adapters.set(slug, adapter);
+    return adapter;
+  }
+
+  return { adapters, adapterFactory };
+}
+
+async function respondWithJson(response) {
+  const body = await response.text();
+  return body ? JSON.parse(body) : undefined;
+}
+
+async function fixture(t, { ingressOnly = false } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'ha-whatsapp-mcp-'));
+  const provider = fakeWhatsApp();
+  let servers;
+  let mcpBase;
+  let adminBase;
+  let requestId = 0;
+
+  t.after(async () => {
+    await servers?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function start() {
+    servers = await startServers({
+      dataDir: directory,
+      adminPort: 0,
+      mcpPort: 0,
+      ingressOnly,
+      adapterFactory: provider.adapterFactory,
+    });
+    adminBase = `http://127.0.0.1:${servers.adminServer.address().port}`;
+    mcpBase = `http://127.0.0.1:${servers.mcpServer.address().port}`;
+  }
+
+  await start();
+
+  async function admin(path, method = 'GET', payload, marker = true) {
+    const response = await fetch(new URL(path, adminBase), {
+      method,
+      headers: payload && {
+        'content-type': 'application/json',
+        ...(marker && { 'x-ha-whatsapp-admin': '1' }),
+      },
+      body: payload && JSON.stringify(payload),
+    });
+    return { status: response.status, body: await respondWithJson(response) };
+  }
+
+  async function update(path, method, payload) {
+    const { status, body } = await admin(path, method, payload);
+    assert.ok(status >= 200 && status < 300, JSON.stringify({ status, body }));
+    return body;
+  }
+
+  async function mcp(account, method, params, token = account.token) {
+    const response = await fetch(`${mcpBase}/mcp/whatsapp/${account.slug}`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        ...(token && { authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++requestId, method, params }),
+    });
+    const body = await response.text();
+    if (!body) return { status: response.status };
+    const data = response.headers.get('content-type')?.includes('text/event-stream')
+      ? body.split(/\r?\n/).find((line) => line.startsWith('data: '))?.slice(6)
+      : body;
+    return {
+      status: response.status,
+      ...(response.ok && { envelope: JSON.parse(data) }),
+    };
+  }
+
+  return {
+    admin,
+    mcp,
+    get mcpBase() { return mcpBase; },
+    async account(name) {
+      return update('/api/accounts', 'POST', { name });
+    },
+    async patch(account, patch) {
+      return update(`/api/accounts/${account.slug}`, 'PATCH', patch);
+    },
+    async policy(account, chatId, policy) {
+      return update(`/api/accounts/${account.slug}/chats`, 'PUT', { chatId, policy });
+    },
+    tool(account, name, args = {}) {
+      return mcp(account, 'tools/call', { name, arguments: args });
+    },
+    adapter(account) {
+      const adapter = provider.adapters.get(account.slug);
+      assert.ok(adapter, `no fake adapter for ${account.slug}`);
+      return adapter;
+    },
+    async restart() {
+      await servers.close();
+      await start();
+    },
+  };
+}
+
+function result(response) {
+  assert.equal(response.status, 200);
+  assert.equal(response.envelope.jsonrpc, '2.0');
+  assert.equal(response.envelope.error, undefined, JSON.stringify(response.envelope));
+  assert.ok(response.envelope.result, JSON.stringify(response.envelope));
+  return response.envelope.result;
+}
+
+function toolData(response) {
+  const tool = result(response);
+  assert.equal(Boolean(tool.isError), false, JSON.stringify(tool));
+  return tool.structuredContent;
+}
+
+function assertToolDenied(response) {
+  assert.equal(response.status, 200);
+  assert.ok(response.envelope.error || response.envelope.result?.isError,
+    JSON.stringify(response.envelope));
+}
+
+function addHistory(adapter) {
+  adapter.events.onContacts([
+    { id: ALICE, name: 'Alice Example' },
+    { id: BOB, name: 'Bob Example' },
+  ]);
+  adapter.events.onChats([
+    { id: ALICE, name: 'Alice Example' },
+    { id: BOB, name: 'Bob Example' },
+    { id: FAMILY, name: 'Family' },
+  ]);
+  adapter.events.onMessages([
+    { id: 'a-01', chatId: ALICE, senderId: ALICE, text: 'Weekend plans 🎉', timestamp: historyTimestamp, fromMe: false },
+    { id: 'a-02', chatId: ALICE, senderId: ALICE, text: 'Latest photo', timestamp: historyTimestamp + 1000, fromMe: false, mediaType: 'image' },
+    { id: 'b-01', chatId: BOB, senderId: BOB, text: 'Excluded text', timestamp: historyTimestamp, fromMe: false },
+  ]);
+}
+
+test('MCP routes authenticate and isolate separate normalized accounts', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const personal = await app.account('CBPersonal');
+  const secondary = await app.account('CBSecondary');
+  assert.equal(personal.slug, 'cbpersonal');
+  assert.notEqual(personal.token, secondary.token);
+
+  const duplicate = await app.admin('/api/accounts', 'POST', { name: 'cbpersonal' });
+  assert.ok(duplicate.status >= 400 && duplicate.status < 500);
+  assert.equal((await app.admin('/api/accounts', 'POST', { name: 'Unauthorized' }, false)).status, 403);
+  assert.equal((await fetch(`${app.mcpBase}/api/accounts`)).status, 404);
+
+  const invalid = await app.mcp(personal, 'tools/list', undefined, '');
+  assert.equal(invalid.status, 401);
+  const crossed = await app.mcp(personal, 'tools/list', undefined, secondary.token);
+  assert.ok([401, 403].includes(crossed.status));
+  const browserRequest = await fetch(`${app.mcpBase}/mcp/whatsapp/${personal.slug}`, {
+    method: 'POST',
+    headers: { origin: 'https://example.test', authorization: `Bearer ${personal.token}` },
+  });
+  assert.equal(browserRequest.status, 403);
+
+  const handshake = result(await app.mcp(personal, 'initialize', {
+    protocolVersion: '2025-11-25',
+    capabilities: {},
+    clientInfo: { name: 'WhatsApp MCP tests', version: '1.0.0' },
+  }));
+  assert.ok(handshake.capabilities.tools);
+  assert.ok(handshake.serverInfo.name);
+  const client = new Client({ name: 'Official SDK client', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(`${app.mcpBase}/mcp/whatsapp/${personal.slug}`), {
+    requestInit: { headers: { Authorization: `Bearer ${personal.token}` } },
+  });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    assert.ok(tools.some(({ name }) => name === 'read_messages'));
+  } finally {
+    await client.close();
+  }
+
+  addHistory(app.adapter(personal));
+  await app.patch(secondary, { defaultPolicy: 'allow' });
+  assert.deepEqual(toolData(await app.tool(secondary, 'list_chats')).chats, []);
+  assert.deepEqual(toolData(await app.tool(secondary, 'read_messages', { chatId: ALICE })).messages, []);
+});
+
+test('ingress-only administration denies direct requests and is absent from MCP', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t, { ingressOnly: true });
+
+  assert.equal((await app.admin('/api/accounts')).status, 403);
+  assert.equal((await app.admin('/api/accounts', 'POST', { name: 'Blocked' })).status, 403);
+  assert.equal((await fetch(`${app.mcpBase}/api/accounts`)).status, 404);
+});
+
+test('token rotation revokes the previous credential', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('CBPersonal');
+  const accountPath = `/api/accounts/${account.slug}`;
+
+  assert.equal((await app.admin(accountPath)).body.token, undefined);
+  const rotated = await app.admin(`${accountPath}/rotate-token`, 'POST', {});
+  assert.equal(rotated.status, 200);
+  assert.equal(typeof rotated.body.token, 'string');
+  assert.notEqual(rotated.body.token, account.token);
+  assert.equal((await app.mcp(account, 'tools/list')).status, 401);
+  assert.ok(result(await app.mcp(account, 'tools/list', undefined, rotated.body.token)).tools.length);
+});
+
+test('chat rules filter all read tools and override both account defaults', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('CBPersonal');
+  const adapter = app.adapter(account);
+  addHistory(adapter);
+
+  assert.equal(account.defaultPolicy, 'block');
+  assert.deepEqual(toolData(await app.tool(account, 'list_chats')).chats, []);
+  assert.deepEqual(toolData(await app.tool(account, 'list_contacts')).contacts, []);
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: BOB }));
+
+  await app.policy(account, ALICE, 'allow');
+  assert.deepEqual(toolData(await app.tool(account, 'list_chats')).chats.map(({ id }) => id), [ALICE]);
+  assert.deepEqual(toolData(await app.tool(account, 'list_contacts', { query: 'alice' })).contacts.map(({ id }) => id), [ALICE]);
+  const messages = toolData(await app.tool(account, 'read_messages', { chatId: ALICE, query: 'Weekend' })).messages;
+  assert.deepEqual(messages.map(({ text }) => text), ['Weekend plans 🎉']);
+  const firstPage = toolData(await app.tool(account, 'read_messages', { chatId: ALICE, limit: 1 })).messages;
+  const nextPage = toolData(await app.tool(account, 'read_messages', { chatId: ALICE, limit: 1, offset: 1 })).messages;
+  assert.deepEqual(firstPage.map(({ id }) => id), ['a-02']);
+  assert.deepEqual(nextPage.map(({ id }) => id), ['a-01']);
+
+  await app.patch(account, { defaultPolicy: 'allow' });
+  await app.policy(account, ALICE, 'block');
+  adapter.events.onAliases([{ lid: ALICE_LID, pn: ALICE }]);
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE }));
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE_LID }));
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE.toUpperCase() }));
+  assert.ok(!toolData(await app.tool(account, 'list_contacts')).contacts.some(({ id }) => id === ALICE));
+
+  await app.policy(account, ALICE, null);
+  assert.equal(toolData(await app.tool(account, 'read_messages', { chatId: ALICE })).messages.length, 2);
+});
+
+test('send and group tools require permission and enforce chat policy', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('CBPersonal');
+  const adapter = app.adapter(account);
+  addHistory(adapter);
+  await app.policy(account, ALICE, 'allow');
+
+  assertToolDenied(await app.tool(account, 'send_message', { chatId: ALICE, text: 'Hello' }));
+  assertToolDenied(await app.tool(account, 'create_group', { subject: 'Friends', participantIds: [ALICE] }));
+  await app.patch(account, { allowSend: true, allowCreateGroup: true });
+  assertToolDenied(await app.tool(account, 'send_message', { chatId: BOB, text: 'No delivery' }));
+  assertToolDenied(await app.tool(account, 'create_group', { subject: 'Friends', participantIds: [ALICE, BOB] }));
+  assert.deepEqual(adapter.calls, []);
+
+  assert.equal(toolData(await app.tool(account, 'send_message', { chatId: ALICE, text: 'Hello 👋🏽' })).id, 'sent-message');
+  assert.equal(adapter.calls[0].tool, 'send_message');
+  assert.equal(adapter.calls[0].chatId, ALICE);
+  assert.equal(adapter.calls[0].message.text, 'Hello 👋🏽');
+  assert.equal(adapter.calls[0].message.media, undefined);
+
+  const attachments = [
+    { type: 'image', mimeType: 'image/png', bytes: Buffer.from('89504e470d0a1a0a00000000', 'hex') },
+    { type: 'video', mimeType: 'video/mp4', bytes: Buffer.from('00000014667479706d70343200000000', 'hex') },
+  ];
+  for (const { type, mimeType, bytes } of attachments) {
+    toolData(await app.tool(account, 'send_message', {
+      chatId: ALICE,
+      text: 'Caption 🎬',
+      media: { type, mimeType, base64: bytes.toString('base64') },
+    }));
+    assert.deepEqual(adapter.calls.at(-1).message.media, { type, mimeType, data: bytes });
+    assert.equal(adapter.calls.at(-1).message.text, 'Caption 🎬');
+  }
+
+  assertToolDenied(await app.tool(account, 'send_message', {
+    chatId: ALICE,
+    media: { type: 'image', mimeType: 'image/png', base64: 'not base64!' },
+  }));
+  assertToolDenied(await app.tool(account, 'send_message', {
+    chatId: ALICE,
+    media: { type: 'video', mimeType: 'image/png', base64: attachments[0].bytes.toString('base64') },
+  }));
+  assert.equal(adapter.calls.length, 3);
+
+  const group = toolData(await app.tool(account, 'create_group', { subject: 'Friends', participantIds: [ALICE] }));
+  assert.equal(group.id, GROUP);
+  assert.deepEqual(adapter.calls.at(-1), { tool: 'create_group', subject: 'Friends', participantIds: [ALICE] });
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: GROUP }));
+});
+
+test('MCP token, permissions and synced history survive a restart', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('CBPersonal');
+  addHistory(app.adapter(account));
+  await app.policy(account, ALICE, 'allow');
+  await app.patch(account, { allowSend: true });
+
+  await app.restart();
+
+  const response = toolData(await app.tool(account, 'read_messages', { chatId: ALICE }));
+  assert.deepEqual(response.messages.map(({ id }) => id), ['a-02', 'a-01']);
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: BOB }));
+  assert.equal(toolData(await app.tool(account, 'send_message', { chatId: ALICE, text: 'After restart' })).id, 'sent-message');
+});
