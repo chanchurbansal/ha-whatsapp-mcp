@@ -18,6 +18,8 @@ If the phone revokes a linked session, this version shows the old slot as logged
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
 
+In **Chats and access**, recent chats appear first. Search by name, emoji in the name, or phone number. Select a chat to see a contact’s **About** or a group’s description and members. Select the access button beside a chat to edit its rule.
+
 ## Connect an MCP client
 
 For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the account's bearer token. Configure your MCP client for Streamable HTTP and pass the token in the `Authorization: Bearer <token>` header. Keep the token with the client configuration and rotate it from the app if exposed.
@@ -28,7 +30,8 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 
 | Tool | What it does |
 | --- | --- |
-| `list_chats` | Browse permitted synced chats, with optional search and pagination. |
+| `list_chats` | Browse permitted synced chats in recent-activity order. Search by name, emoji, phone number, or chat ID. |
+| `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
 | `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |

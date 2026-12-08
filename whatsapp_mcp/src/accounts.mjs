@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { acceptsToken, issueToken, openAccountStore, openCatalog } from './store.mjs'
+import { acceptsToken, issueToken, openAccountStore, openCatalog, phoneNumber } from './store.mjs'
 
 export class RequestError extends Error {
   constructor(status, message) {
@@ -111,5 +111,25 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       for (const account of accounts.values()) account.store.close()
       catalog.close()
     },
+  }
+}
+
+export async function describeChat(account, chatId, visible = () => true) {
+  const { store } = account
+  const id = store.canonical(chatId)
+  const isGroup = id.endsWith('@g.us')
+  const base = { id, name: store.knownName(id), type: isGroup ? 'group' : 'person',
+    phoneNumber: phoneNumber(id) }
+  if (account.status.state !== 'connected') return { ...base, detailsAvailable: false }
+  try {
+    const details = await account.adapter.chatDetails(id)
+    if (!isGroup) return { ...base, detailsAvailable: true, about: details.about }
+    const members = [...new Set(details.members.map(store.canonical))]
+      .filter(visible)
+      .map(memberId => ({ id: memberId, name: store.knownName(memberId), phoneNumber: phoneNumber(memberId) }))
+    return { ...base, name: details.name ?? base.name, detailsAvailable: true,
+      description: details.description, members }
+  } catch {
+    return { ...base, detailsAvailable: false }
   }
 }

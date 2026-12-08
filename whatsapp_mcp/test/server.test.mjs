@@ -28,6 +28,11 @@ function fakeWhatsApp() {
         events.onStatus({ state: 'connected' });
       },
       async stop() {},
+      async chatDetails(id) {
+        return id === FAMILY
+          ? { name: 'Family 👋', description: 'Weekend plans', members: [ALICE_LID, BOB] }
+          : { about: 'Available ☀️' };
+      },
       async sendMessage(chatId, message) {
         calls.push({ tool: 'send_message', chatId, message });
         return { id: 'sent-message' };
@@ -348,4 +353,33 @@ test('MCP token, permissions and synced history survive a restart', { timeout: 1
   assert.deepEqual(response.messages.map(({ id }) => id), ['a-02', 'a-01']);
   assertToolDenied(await app.tool(account, 'read_messages', { chatId: BOB }));
   assert.equal(toolData(await app.tool(account, 'send_message', { chatId: ALICE, text: 'After restart' })).id, 'sent-message');
+});
+
+test('chat search sorts by recent activity and profile details respect member access', async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Browse');
+  const { events } = app.adapter(account);
+  events.onAliases([{ lid: ALICE_LID, pn: ALICE }]);
+  events.onContacts([{ id: ALICE, name: 'Élodie ☀️' }, { id: BOB, name: 'Bob' }]);
+  events.onChats([{ id: FAMILY, name: 'Family 👋' }]);
+  events.onMessages([
+    { id: 'older', chatId: FAMILY, timestamp: historyTimestamp, text: 'A group message' },
+    { id: 'newer', chatId: ALICE_LID, timestamp: historyTimestamp + 60_000, text: 'Hello' },
+  ]);
+  await app.policy(account, ALICE, 'allow');
+  await app.policy(account, FAMILY, 'allow');
+  const chats = toolData(await app.tool(account, 'list_chats')).chats;
+  assert.deepEqual(chats.map(({ id }) => id), [ALICE, FAMILY]);
+  assert.equal(chats[0].name, 'Élodie ☀️');
+  assert.equal(chats[0].phoneNumber, '+15550000101');
+  assert.equal(chats[0].lastActivity, historyTimestamp + 60_000);
+  for (const query of ['éLODIE', '☀️', '+1 (555) 000-0101']) {
+    const matches = toolData(await app.tool(account, 'list_chats', { query })).chats;
+    assert.deepEqual(matches.map(({ id }) => id), [ALICE]);
+  }
+  const group = toolData(await app.tool(account, 'get_chat_details', { chatId: FAMILY }));
+  assert.equal(group.description, 'Weekend plans');
+  assert.deepEqual(group.members.map(({ id }) => id), [ALICE]);
+  assert.equal(toolData(await app.tool(account, 'get_chat_details', { chatId: ALICE })).about, 'Available ☀️');
+  assertToolDenied(await app.tool(account, 'get_chat_details', { chatId: BOB }));
 });

@@ -1,9 +1,9 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import { RequestError } from './accounts.mjs'
+import { describeChat, RequestError } from './accounts.mjs'
 import { json, readJson } from './http.mjs'
-import { isChatId, isParticipantId } from './store.mjs'
+import { isChatId, isParticipantId, phoneNumber } from './store.mjs'
 
 const mediaLimit = 16 * 1024 * 1024
 const encodedLimit = Math.ceil(mediaLimit / 3) * 4
@@ -52,16 +52,29 @@ function decodeMedia(media) {
 }
 
 function createServer(account, logger) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.1' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.2' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
 
   server.registerTool('list_chats', {
-    description: 'List permitted synced WhatsApp chats, optionally filtering by name or ID.',
+    description: 'List permitted synced WhatsApp chats, most recent first. Search by name, emoji, phone number, or chat ID.',
     inputSchema: pageInput,
     annotations: readOnly,
-  }, page => success({ chats: store.listChats(page, account.defaultPolicy) }))
+  }, page => success({ chats: store.listChats(page, account.defaultPolicy).map(chat => ({
+    ...chat, type: chat.id.endsWith('@g.us') ? 'group' : 'person', phoneNumber: phoneNumber(chat.id),
+  })) }))
+
+  server.registerTool('get_chat_details', {
+    description: 'Look up a permitted contact’s phone number and WhatsApp About, or a group’s name, description, and permitted members. Live profile details depend on WhatsApp availability and privacy settings.',
+    inputSchema: { chatId: chatIdSchema },
+    annotations: readOnly,
+  }, async ({ chatId }) => {
+    if (!allowed(account, chatId)) return failure('This chat is blocked')
+    const details = await describeChat(account, chatId, id => allowed(account, id))
+    if (!allowed(account, chatId)) return failure('This chat is blocked')
+    return success(details)
+  })
 
   server.registerTool('list_contacts', {
     description: 'List permitted synced WhatsApp contacts, optionally filtering by name or ID.',

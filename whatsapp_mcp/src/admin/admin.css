@@ -46,3 +46,19 @@ output { font: .95rem monospace; display: block; margin-bottom: 1rem; overflow-w
 ul { padding: 0; list-style: none; }
 li { border-top: 1px solid var(--line); padding: .65rem 0; display: flex; gap: .65rem; justify-content: space-between; align-items: center; }
 li span { overflow-wrap: anywhere; }
+
+#chats { padding: 0; }
+#chats li { align-items: center; }
+button.chat-open {
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+button.chat-open:hover { text-decoration: underline; }
+.chat-open small { display: block; margin-top: .25rem; }
+#chat-details { margin-block: .65rem; max-height: 24rem; overflow: auto; }
+#chat-details li { display: list-item; }

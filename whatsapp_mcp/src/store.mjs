@@ -8,6 +8,8 @@ export const isChatId = id => typeof id === 'string'
   && /^[a-z0-9._-]+@(s\.whatsapp\.net|g\.us|lid)$/.test(id)
 
 export const isParticipantId = id => isChatId(id) && !id.endsWith('@g.us')
+export const phoneNumber = id => /^(\d+)@s\.whatsapp\.net$/.test(id) ? '+' + id.split('@')[0] : null
+
 const hashToken = token => createHash('sha256').update(token).digest()
 
 export function issueToken() {
@@ -61,7 +63,7 @@ export function openAccountStore(accountDir) {
   mkdirSync(accountDir, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(accountDir, 'data.sqlite'))
   db.exec(`
-    CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT, lastActivity INTEGER);
     CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS messages (
       chatId TEXT NOT NULL, id TEXT NOT NULL, senderId TEXT, text TEXT,
@@ -74,9 +76,18 @@ export function openAccountStore(accountDir) {
     CREATE INDEX IF NOT EXISTS aliases_by_pn ON aliases (pn);
   `)
 
+  if (!db.prepare('PRAGMA table_info(chats)').all().some(column => column.name === 'lastActivity')) {
+    db.exec('ALTER TABLE chats ADD COLUMN lastActivity INTEGER')
+  }
+
+  db.function('search_key', { deterministic: true }, value =>
+    String(value ?? '').normalize('NFKC').toLowerCase())
+
   const putChat = db.prepare(`
-    INSERT INTO chats (id, name) VALUES (?, ?)
-    ON CONFLICT (id) DO UPDATE SET name = coalesce(excluded.name, chats.name)
+    INSERT INTO chats (id, name, lastActivity) VALUES (?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      name = coalesce(excluded.name, chats.name),
+      lastActivity = coalesce(max(excluded.lastActivity, chats.lastActivity), excluded.lastActivity, chats.lastActivity)
   `)
   const putContact = db.prepare(`
     INSERT INTO contacts (id, name) VALUES (?, ?)
@@ -115,16 +126,26 @@ export function openAccountStore(accountDir) {
     DELETE FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
   `)
 
-  function allowedRows(source, { query, limit, offset }, defaultPolicy, administrative = false) {
+  function allowedRows(source, { query, limit, offset }, defaultPolicy, administrative = false, recent = false) {
     // Filter before pagination, so neither the results nor page boundaries reveal blocked rows.
     const sql = `
       WITH canonical_rows AS (
-        SELECT coalesce(aliases.pn, source.id) AS id, max(source.name) AS name
+        SELECT coalesce(aliases.pn, source.id) AS id, coalesce(max(source.name), (
+          SELECT max(name) FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
+          OR contacts.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id))
+        )) AS name
         FROM (${source}) AS source LEFT JOIN aliases ON aliases.lid = source.id
         GROUP BY coalesce(aliases.pn, source.id)
       ),
       results AS (
-        SELECT id, name, (
+        SELECT id, name,
+        ${recent ? `(SELECT max(activity) FROM (
+          SELECT max(timestamp) AS activity FROM messages WHERE chatId = canonical_rows.id
+            OR chatId IN (SELECT lid FROM aliases WHERE pn = canonical_rows.id)
+          UNION ALL
+          SELECT max(lastActivity) FROM chats WHERE chats.id = canonical_rows.id
+            OR chats.id IN (SELECT lid FROM aliases WHERE pn = canonical_rows.id)
+        ))` : 'NULL'} AS lastActivity, (
           SELECT policy FROM chat_policy
           WHERE chat_policy.id = canonical_rows.id OR chat_policy.id IN (
             SELECT lid FROM aliases WHERE pn = canonical_rows.id
@@ -132,12 +153,16 @@ export function openAccountStore(accountDir) {
           ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1
         ) AS policy FROM canonical_rows
       )
-      SELECT id, name${administrative ? ', policy' : ''} FROM results
-      WHERE (instr(lower(id), lower(?)) > 0 OR instr(lower(coalesce(name, '')), lower(?)) > 0)
+      SELECT id, name${recent ? ', lastActivity' : ''}${administrative ? ', policy' : ''} FROM results
+      WHERE (instr(search_key(id), search_key(?)) > 0 OR instr(search_key(name), search_key(?)) > 0
+        OR (? <> '' AND id LIKE '%@s.whatsapp.net' AND instr(id, ?) > 0))
       ${administrative ? '' : "AND coalesce(policy, ?) = 'allow'"}
-      ORDER BY lower(coalesce(name, id)), id LIMIT ? OFFSET ?
+      ORDER BY lastActivity DESC, search_key(coalesce(name, id)), id LIMIT ? OFFSET ?
     `
-    const args = administrative ? [query, query, limit, offset] : [query, query, defaultPolicy, limit, offset]
+    const term = query.trim()
+    const digits = /^\+?[0-9 ()-]+$/.test(term) ? term.replace(/[^0-9]/g, '') : ''
+    const filters = [term, term, digits, digits]
+    const args = administrative ? [...filters, limit, offset] : [...filters, defaultPolicy, limit, offset]
     return db.prepare(sql).all(...args)
   }
 
@@ -151,15 +176,15 @@ export function openAccountStore(accountDir) {
         if (value !== null) putPolicy.run(key, value)
       })
     },
-    saveChats: items => applyBatch(db, items, ({ id, name }) => {
-      if (isChatId(id)) putChat.run(id, name ?? null)
+    saveChats: items => applyBatch(db, items, ({ id, name, lastActivity }) => {
+      if (isChatId(id)) putChat.run(id, name ?? null, Number.isSafeInteger(lastActivity) ? lastActivity : null)
     }),
     saveContacts: items => applyBatch(db, items, ({ id, name }) => {
       if (isParticipantId(id)) putContact.run(id, name ?? null)
     }),
     saveMessages: items => applyBatch(db, items, message => {
       if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
-      putChat.run(message.chatId, null)
+      putChat.run(message.chatId, null, null)
       putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
         message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null)
     }),
@@ -168,12 +193,20 @@ export function openAccountStore(accountDir) {
         putAlias.run(lid, pn)
       }
     }),
-    listChats: (page, defaultPolicy) => allowedRows('SELECT id, name FROM chats', page, defaultPolicy),
+    listChats: (page, defaultPolicy) => allowedRows('SELECT id, name FROM chats', page, defaultPolicy, false, true),
     listContacts: (page, defaultPolicy) => allowedRows('SELECT id, name FROM contacts', page, defaultPolicy),
     listPolicyCandidates: page => allowedRows(`
       SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
       UNION ALL SELECT id, NULL FROM chat_policy
-    `, page, null, true),
+    `, page, null, true, true),
+    knownName(id) {
+      const key = canonical(id)
+      return db.prepare(`
+        SELECT name FROM (SELECT id, name FROM contacts UNION ALL SELECT id, name FROM chats)
+        WHERE name IS NOT NULL AND (id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?))
+        LIMIT 1
+      `).get(key, key)?.name ?? null
+    },
     readMessages(id, { query, limit, offset }) {
       const key = canonical(id)
       const rows = db.prepare(`

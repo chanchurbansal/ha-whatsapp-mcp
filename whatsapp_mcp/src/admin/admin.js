@@ -4,6 +4,7 @@ const chatSearch = el('chat-query')
 let active
 let page = 0
 let chatsRequest = 0
+let detailsRequest = 0
 let accountsRequest = 0
 
 async function api(path, method = 'GET', data) {
@@ -46,6 +47,9 @@ function activate(account, updateSettings) {
     el('allow-create-group').checked = account.allowCreateGroup
   }
   if (changed) {
+    detailsRequest += 1
+    el('chat-details').hidden = true
+    el('chat-details').replaceChildren()
     el('chat-id').value = ''
     page = 0
   }
@@ -78,8 +82,19 @@ async function loadChats() {
   if (request !== chatsRequest) return
   el('chats').replaceChildren(...chats.map(chat => {
     const row = document.createElement('li')
-    const text = document.createElement('span')
-    text.textContent = chat.name ? `${chat.name} · ${chat.id}` : chat.id
+    const group = chat.id.endsWith('@g.us')
+    const number = /^([0-9]+)@s\.whatsapp\.net$/.exec(chat.id)?.[1]
+    const open = document.createElement('button')
+    open.type = 'button'
+    open.className = 'chat-open'
+    const name = document.createElement('strong')
+    name.textContent = chat.name || (number ? '+' + number : chat.id)
+    const summary = document.createElement('small')
+    const time = chat.lastActivity ? new Date(chat.lastActivity).toLocaleString() : ''
+    summary.textContent = [group ? 'Group' : number && chat.name ? '+' + number : 'Contact', time]
+      .filter(Boolean).join(' · ')
+    open.append(name, summary)
+    open.addEventListener('click', () => showDetails(chat).catch(showError))
     const edit = document.createElement('button')
     edit.type = 'button'
     edit.className = 'secondary'
@@ -90,11 +105,52 @@ async function loadChats() {
       el('chat-rule-policy').value = chat.policy ?? ''
       el('chat-rule-policy').focus()
     })
-    row.append(text, edit)
+    row.append(open, edit)
     return row
   }))
+  if (!chats.length) {
+    const empty = document.createElement('li')
+    empty.textContent = chatSearch.value ? 'No matching chats or contacts.' : 'Synced chats will appear here.'
+    el('chats').append(empty)
+  }
   el('previous-page').disabled = page === 0
   el('next-page').disabled = chats.length < 50
+}
+
+async function showDetails(chat) {
+  const request = ++detailsRequest
+  const panel = el('chat-details')
+  panel.hidden = false
+  panel.textContent = 'Loading chat details…'
+  const item = await api(`/${active.slug}/chat-details?${new URLSearchParams({ id: chat.id })}`)
+  if (request !== detailsRequest) return
+  const title = document.createElement('h3')
+  title.textContent = item.name || item.phoneNumber || item.id
+  const detail = document.createElement('p')
+  const profile = item.type === 'group' ? item.description : item.about
+  detail.textContent = [item.phoneNumber, profile || (item.detailsAvailable ? '' : 'Profile details unavailable')]
+    .filter(Boolean).join(' · ')
+  const close = document.createElement('button')
+  close.type = 'button'
+  close.className = 'secondary'
+  close.textContent = 'Close details'
+  close.addEventListener('click', () => { panel.hidden = true })
+  title.tabIndex = -1
+  panel.replaceChildren(title)
+  if (detail.textContent) panel.append(detail)
+  if (item.members?.length) {
+    const heading = document.createElement('p')
+    heading.textContent = `${item.members.length} members`
+    const list = document.createElement('ul')
+    for (const member of item.members) {
+      const row = document.createElement('li')
+      row.textContent = [member.name, member.phoneNumber].filter(Boolean).join(' · ') || member.id
+      list.append(row)
+    }
+    panel.append(heading, list)
+  }
+  panel.append(close)
+  title.focus()
 }
 
 function submit(form, action) {

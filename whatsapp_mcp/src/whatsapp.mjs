@@ -109,9 +109,12 @@ export function createWhatsAppAdapter({
   }
 
   function emitChats(chats) {
-    const normalized = chats.flatMap(({ id, name, subject, displayName }) => {
+    const normalized = chats.flatMap(({ id, name, subject, displayName, conversationTimestamp, lastMessageRecvTimestamp }) => {
       const chatId = jid(id);
-      return chat(chatId) ? [{ id: chatId, name: subject || name || displayName }] : [];
+      if (!chat(chatId)) return [];
+      const lastActivity = Number(conversationTimestamp ?? lastMessageRecvTimestamp) * 1000;
+      return [{ id: chatId, name: subject || name || displayName,
+        ...(Number.isSafeInteger(lastActivity) && lastActivity > 0 ? { lastActivity } : {}) }];
     });
     if (normalized.length) onChats(normalized);
   }
@@ -236,6 +239,21 @@ export function createWhatsAppAdapter({
       await beginConnect();
     },
     stop,
+    async chatDetails(chatId) {
+      const active = connectedSocket();
+      if (chatId.endsWith('@g.us')) {
+        const group = await active.groupMetadata(chatId);
+        emitAliases(group.participants.map(({ id, lid, phoneNumber }) => [lid ?? id, phoneNumber ?? id]));
+        return {
+          name: group.subject ?? null,
+          description: group.desc ?? null,
+          members: group.participants.map(member => jid(member.id)).filter(person),
+        };
+      }
+      const result = await active.fetchStatus(chatId);
+      const status = result?.[0]?.status?.status;
+      return { about: typeof status === 'string' && status ? status : null };
+    },
     async sendMessage(chatId, { text, media }) {
       const active = connectedSocket();
       const content = media

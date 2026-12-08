@@ -54,7 +54,14 @@
   </section>
 
   <section id="chat-settings" hidden>
-    <h2>Chat exceptions</h2>
+    <h2>Chats and access</h2>
+    <div class="row browse">
+      <label for="chat-query">Search recent chats and contacts</label>
+      <input id="chat-query" type="search" maxlength="200" placeholder="Name, emoji, or phone number">
+      <button id="refresh-chats" class="secondary" type="button">Refresh chats</button>
+    </div>
+    <ul id="chats"></ul>
+    <section id="chat-details" aria-live="polite" hidden></section>
     <form id="chat-rule">
       <label for="chat-id">WhatsApp chat or contact ID</label>
       <div class="row">
@@ -67,12 +74,6 @@
         <button type="submit">Save exception</button>
       </div>
     </form>
-    <div class="row browse">
-      <label for="chat-query">Find synced chats and contacts</label>
-      <input id="chat-query" type="search" maxlength="200">
-      <button id="refresh-chats" class="secondary" type="button">Refresh chats</button>
-    </div>
-    <ul id="chats"></ul>
     <div class="row">
       <button id="previous-page" class="secondary" type="button" disabled>Previous page</button>
       <button id="next-page" class="secondary" type="button" disabled>Next page</button>

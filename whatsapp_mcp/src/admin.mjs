@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { RequestError } from './accounts.mjs'
+import { describeChat, RequestError } from './accounts.mjs'
 import { json, objectBody, readJson } from './http.mjs'
 import { isChatId } from './store.mjs'
 
@@ -60,7 +60,7 @@ export function adminHandler(accounts, ingressOnly) {
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|rotate-token|qr))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|qr))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
@@ -72,6 +72,11 @@ export function adminHandler(accounts, ingressOnly) {
     if (operation === 'chats' && method === 'GET') {
       const chats = account.store.listPolicyCandidates(searchPage(searchParams))
       return json(res, 200, { chats })
+    }
+    if (operation === 'chat-details' && method === 'GET') {
+      const id = searchParams.get('id')
+      if (!isChatId(id)) throw new RequestError(400, 'Provide a valid chat ID')
+      return json(res, 200, await describeChat(account, id))
     }
     if (operation === 'chats' && method === 'PUT') {
       const { chatId, policy } = objectBody(await readJson(req, 4096))
