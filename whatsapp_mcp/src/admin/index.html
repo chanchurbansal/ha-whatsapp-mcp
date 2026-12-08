@@ -54,6 +54,22 @@
       </div>
     </form>
     </details>
+    <details>
+      <summary>Connect an AI app</summary>
+      <p>Create a read-only secret link for a client that accepts a server URL. Existing chat access rules apply.</p>
+      <label for="connector-origin">Public HTTPS origin</label>
+      <input id="connector-origin" type="url" placeholder="https://mcp.example.com">
+      <p>Use the HTTPS address that forwards to this app’s MCP port. Creating a link does not publish the endpoint.</p>
+      <div class="row">
+        <button id="issue-connector" type="button">Create secret link</button>
+        <button id="revoke-connector" class="secondary" type="button" hidden>Revoke link</button>
+      </div>
+      <div id="connector-result" hidden>
+        <p>Copy the link now and keep it private. Creating a new link invalidates the old one.</p>
+        <output id="connector-link" tabindex="0"></output>
+        <button id="hide-connector" class="secondary" type="button">Hide link</button>
+      </div>
+    </details>
   </section>
 
   <section id="chat-settings" hidden>

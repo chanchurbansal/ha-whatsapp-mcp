@@ -38,7 +38,10 @@ function activate(account, updateSettings) {
   active = account
   el('account').hidden = !account
   el('chat-settings').hidden = !account
+  if (changed) hideConnector()
   if (!account) return
+  el('issue-connector').textContent = account.connectorEnabled ? 'Replace secret link' : 'Create secret link'
+  el('revoke-connector').hidden = !account.connectorEnabled
   el('endpoint').textContent = account.endpoint
   el('state').textContent = account.state.replaceAll('_', ' ')
   el('pairing').hidden = !account.pairingAvailable
@@ -240,6 +243,62 @@ submit('chat-rule', async () => {
   el('notice').textContent = 'Chat exception saved'
   await loadChats()
 })
+
+function hideConnector() {
+  el('connector-result').hidden = true
+  el('connector-link').textContent = ''
+}
+
+function connectorOrigin() {
+  const input = el('connector-origin').value.trim()
+  let url
+  try {
+    url = new URL(input)
+  } catch {
+    throw new Error('Enter the public HTTPS origin for the MCP listener')
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Enter an HTTPS origin such as https://mcp.example.com')
+  }
+  return url.origin
+}
+
+el('issue-connector').addEventListener('click', async () => {
+  const { slug, connectorEnabled } = active
+  if (connectorEnabled && !window.confirm('Replace this account’s secret link? The existing link will stop working.')) return
+  const button = el('issue-connector')
+  button.disabled = true
+  try {
+    const origin = connectorOrigin()
+    const { path } = await api(`/${slug}/connector-link`, 'POST', { enabled: true })
+    if (active?.slug === slug) {
+      el('connector-link').textContent = origin + path
+      el('connector-result').hidden = false
+    }
+    await refresh()
+  } catch (error) {
+    showError(error)
+  } finally {
+    button.disabled = false
+  }
+})
+
+el('revoke-connector').addEventListener('click', async () => {
+  const { slug } = active
+  if (!window.confirm('Revoke this account’s secret connector link?')) return
+  const button = el('revoke-connector')
+  button.disabled = true
+  try {
+    await api(`/${slug}/connector-link`, 'POST', { enabled: false })
+    if (active?.slug === slug) hideConnector()
+    await refresh()
+  } catch (error) {
+    showError(error)
+  } finally {
+    button.disabled = false
+  }
+})
+el('hide-connector').addEventListener('click', hideConnector)
 
 el('rotate').addEventListener('click', async () => {
   const { slug, name } = active

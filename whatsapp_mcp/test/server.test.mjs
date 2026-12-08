@@ -407,3 +407,49 @@ test('admin chat browsing returns five recent chats and searches contact-only ma
   assert.ok(moreSearch.chats.some(chat => chat.id === ALICE));
   assert.equal(moreSearch.hasMore, false);
 });
+
+test('secret connector links are opt-in, persistent, read-only, revocable, and account-scoped', async (t) => {
+  const app = await fixture(t);
+  const first = await app.account('Connector');
+  const second = await app.account('Other');
+  const adminPath = `/api/accounts/${first.slug}/connector-link`;
+  const get = async (path, method = 'tools/list', params) => {
+    const response = await fetch(app.mcpBase + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await get(`/mcp/whatsapp/${first.slug}/connect/${'X'.repeat(43)}`)).status, 404);
+  await app.patch(first, { allowSend: true, allowCreateGroup: true });
+  addHistory(app.adapter(first));
+  const { body: links } = await app.admin(adminPath, 'POST', { enabled: true });
+  const path = links.path;
+  assert.equal((await get(path.replace('/connector/', '/other/'))).status, 404);
+  const client = new Client({ name: 'URL-only client', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(app.mcpBase + path)));
+  try {
+    const { tools } = await client.listTools();
+    assert.ok(tools.some(tool => tool.name === 'read_messages'));
+    assert.ok(tools.every(tool => tool.annotations?.readOnlyHint));
+    const blocked = await client.callTool({ name: 'read_messages', arguments: { chatId: ALICE } });
+    assert.equal(blocked.isError, true);
+    await app.policy(first, ALICE, 'allow');
+    const permitted = await client.callTool({ name: 'read_messages', arguments: { chatId: ALICE } });
+    assert.ok(permitted.structuredContent.messages.length);
+    const send = await client.callTool({ name: 'send_message', arguments: { chatId: ALICE, text: 'Test' } });
+    assert.equal(send.isError, true);
+  } finally {
+    await client.close();
+  }
+  await app.restart();
+  assert.equal((await get(path)).status, 200);
+  const { body: replacement } = await app.admin(adminPath, 'POST', { enabled: true });
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await get(replacement.path)).status, 200);
+  await app.admin(adminPath, 'POST', { enabled: false });
+  assert.equal((await get(replacement.path)).status, 404);
+  assert.equal((await app.mcp(first, 'tools/list')).status, 200);
+  assert.equal((await app.mcp(second, 'tools/list')).status, 200);
+});

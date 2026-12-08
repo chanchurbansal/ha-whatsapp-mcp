@@ -60,7 +60,7 @@ export function adminHandler(accounts, ingressOnly) {
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|qr))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|connector-link|qr))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
@@ -86,6 +86,11 @@ export function adminHandler(accounts, ingressOnly) {
       }
       account.store.setPolicy(chatId, policy)
       return json(res, 200, { chatId: account.store.canonical(chatId), policy })
+    }
+    if (operation === 'connector-link' && method === 'POST') {
+      const { enabled } = objectBody(await readJson(req, 4096))
+      if (typeof enabled !== 'boolean') throw new RequestError(400, 'Provide a boolean enabled value')
+      return json(res, 200, enabled ? accounts.issueConnector(account) : accounts.revokeConnector(account))
     }
     if (operation === 'rotate-token' && method === 'POST') {
       return json(res, 200, accounts.rotate(account))

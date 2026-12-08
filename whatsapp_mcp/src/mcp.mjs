@@ -51,8 +51,8 @@ function decodeMedia(media) {
   return { type: media.type, mimeType: media.mimeType, data }
 }
 
-function createServer(account, logger) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.3' })
+function createServer(account, logger, readOnlyConnector) {
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.4' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -95,6 +95,8 @@ function createServer(account, logger) {
     })
     return success({ messages })
   })
+
+  if (readOnlyConnector) return server
 
   server.registerTool('send_message', {
     description: 'Send Unicode text, an image, or a video to a permitted WhatsApp chat. With media, text is the caption.',
@@ -148,9 +150,13 @@ export function mcpHandler(accounts, logger) {
   return async (req, res) => {
     // This listener serves native MCP clients. No browser origin is authorized.
     if (req.headers.origin !== undefined) throw new RequestError(403, 'Browser origins are disabled')
-    const match = /^\/mcp\/whatsapp\/([a-z0-9][a-z0-9_-]{0,47})$/.exec(req.url ?? '')
+    const match = /^\/mcp\/whatsapp\/([a-z0-9][a-z0-9_-]{0,47})(?:\/connect\/([A-Za-z0-9_-]{43}))?$/.exec(req.url ?? '')
     if (!match) throw new RequestError(404, 'Endpoint not found')
-    const account = accounts.authenticate(match[1], req.headers.authorization)
+    const [, slug, secret] = match
+    const authenticate = () => secret
+      ? accounts.authenticateConnector(slug, secret)
+      : accounts.authenticate(slug, req.headers.authorization)
+    const account = authenticate()
     if (req.method !== 'POST') {
       return json(res, 405, { jsonrpc: '2.0', id: null,
         error: { code: -32000, message: 'Method not allowed' } }, { Allow: 'POST' })
@@ -158,8 +164,8 @@ export function mcpHandler(accounts, logger) {
 
     const parsedBody = await readJson(req, encodedLimit + 64 * 1024)
     // Reading a video may take time. Reject credentials rotated while the request was uploading.
-    accounts.authenticate(match[1], req.headers.authorization)
-    const server = createServer(account, logger)
+    authenticate()
+    const server = createServer(account, logger, Boolean(secret))
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')

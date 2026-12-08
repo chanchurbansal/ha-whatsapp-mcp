@@ -53,7 +53,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
   function view(account) {
     const { slug, name, defaultPolicy, allowSend, allowCreateGroup, status } = account
     return { slug, name, defaultPolicy, allowSend, allowCreateGroup, state: status.state,
-      pairingAvailable: Boolean(status.qr), endpoint: `/mcp/whatsapp/${slug}` }
+      connectorEnabled: Boolean(account.connectorDigest), pairingAvailable: Boolean(status.qr), endpoint: `/mcp/whatsapp/${slug}` }
   }
 
   for (const row of catalog.read()) connect(restore(row))
@@ -64,6 +64,24 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       const account = get(slug)
       if (!acceptsToken(header, account.digest)) throw new RequestError(401, 'Valid account token required')
       return account
+    },
+    authenticateConnector(slug, secret) {
+      const account = accounts.get(slug)
+      if (!account?.connectorDigest || !acceptsToken(`Bearer ${secret}`, account.connectorDigest)) {
+        throw new RequestError(404, 'Endpoint not found')
+      }
+      return account
+    },
+    issueConnector(account) {
+      const { token, digest } = issueToken()
+      catalog.saveConnector(account.slug, digest)
+      account.connectorDigest = digest
+      return { path: `/mcp/whatsapp/${account.slug}/connect/${token}` }
+    },
+    revokeConnector(account) {
+      catalog.removeConnector(account.slug)
+      account.connectorDigest = null
+      return { connectorEnabled: false }
     },
     list: () => [...accounts.values()].map(view),
     view,
