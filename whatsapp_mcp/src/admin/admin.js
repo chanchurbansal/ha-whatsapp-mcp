@@ -1,3 +1,5 @@
+import { configuredHomeAssistantOrigin, httpsOrigin } from './ha-origin.js'
+
 const el = id => document.getElementById(id)
 const selection = el('accounts')
 const chatSearch = el('chat-query')
@@ -252,16 +254,9 @@ function hideConnector() {
 function connectorOrigin() {
   const input = el('connector-origin').value.trim()
   if (!input) return ''
-  let url
-  try {
-    url = new URL(input)
-  } catch {
-    throw new Error('Enter the public HTTPS origin for the MCP listener')
-  }
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Enter an HTTPS origin such as https://mcp.example.com')
-  }
-  return url.origin
+  const origin = httpsOrigin(input)
+  if (!origin) throw new Error('Enter an HTTPS origin such as https://mcp.example.com')
+  return origin
 }
 
 el('issue-connector').addEventListener('click', async () => {
@@ -329,6 +324,7 @@ chatSearch.addEventListener('input', () => {
 el('refresh-chats').addEventListener('click', () => loadChats())
 el('load-more').addEventListener('click', () => loadChats({ append: true }))
 
+el('connector-origin').value = configuredHomeAssistantOrigin(window)
 refresh().catch(showError)
 setInterval(async () => {
   try {

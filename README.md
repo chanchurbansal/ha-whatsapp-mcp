@@ -43,7 +43,7 @@ Clients that require OAuth can use the Home Assistant Webhook Proxy described be
 
 Home Assistant’s **Settings → System → Network → Home Assistant URL → Internet** setting supplies the hostname. The Home Assistant Webhook Proxy adds an MCP route on that hostname. The Internet URL by itself reaches Home Assistant Core. The WhatsApp MCP listener runs separately. [Home Assistant remote access](https://www.home-assistant.io/docs/configuration/remote/)
 
-1. In WhatsApp MCP, select the account, open **Connect an AI app**, leave **Public HTTPS origin** blank, and select **Create secret link**. Copy the internal path.
+1. In WhatsApp MCP, select the account, open **Connect an AI app**, clear the prefilled **Public HTTPS origin**, and select **Create secret link**. Copy the internal path.
 2. Configure the **Webhook Proxy for HA MCP** with `mcp_server_url` set to `http://54511ec4-whatsapp-mcp:8098` followed by the copied path for the standard App Store install. Keep port `8098` unpublished on the host.
 3. Enable OAuth and select `ha_auth`. Leave the proxy’s `remote_url` blank for Nabu Casa detection. For another hostname, copy the existing Home Assistant **Internet** URL into `remote_url`. Follow the proxy’s first-run setup, including the Home Assistant restart it requests to install its integration.
 4. Use the **remote webhook URL** from the proxy in your OAuth-capable MCP client. Sign in to Home Assistant when prompted. Share only the webhook URL with the client. Keep the upstream secret path inside Home Assistant. [Webhook Proxy configuration and OAuth setup](https://github.com/homeassistant-ai/ha-mcp/blob/master/homeassistant-addon-webhook-proxy/DOCS.md)
@@ -53,7 +53,7 @@ This proxy configuration targets one WhatsApp account. In `ha_auth` mode, any Ho
 #### Connect directly through a reverse proxy or tunnel
 
 1. Give cloud clients a reachable HTTPS endpoint using a reverse proxy or tunnel that forwards to this app’s MCP listener on port `8098`. For the Home Assistant store install, a proxy on the app network can target `http://54511ec4-whatsapp-mcp:8098`. Forward only `/mcp/whatsapp/` paths, and omit request paths and authorization headers from proxy logs. Publishing the GitHub repository does not make your MCP endpoint reachable. [HA-MCP remote access reference](https://github.com/homeassistant-ai/ha-mcp/blob/master/homeassistant-addon/DOCS.md)
-2. In WhatsApp MCP, select an account, expand **Connect an AI app**, enter the public HTTPS origin, and select **Create secret link**.
+2. In WhatsApp MCP, select an account and expand **Connect an AI app**. **Public HTTPS origin** starts with Home Assistant’s configured HTTPS Internet URL when one is available in the app panel. Edit it if your MCP proxy uses a different address, or enter it manually if the field is blank. Select **Create secret link**.
 3. Paste the resulting URL into the client’s custom MCP setup. Start by asking it to list the allowed chats.
 
 The secret link grants read-only access to that account’s permitted chats. Anyone holding the full URL can use it from a network that reaches your endpoint. The full link is shown once and can be revoked or replaced without rotating the account’s bearer token. The bearer-token endpoint also supports writes when enabled in the account settings.

@@ -6,6 +6,7 @@ import { isChatId } from './store.mjs'
 const assets = new Map([
   ['/', ['text/html; charset=utf-8', readFileSync(new URL('./admin/index.html', import.meta.url))]],
   ['/admin.js', ['text/javascript; charset=utf-8', readFileSync(new URL('./admin/admin.js', import.meta.url))]],
+  ['/ha-origin.js', ['text/javascript; charset=utf-8', readFileSync(new URL('./admin/ha-origin.js', import.meta.url))]],
   ['/admin.css', ['text/css; charset=utf-8', readFileSync(new URL('./admin/admin.css', import.meta.url))]],
 ])
 

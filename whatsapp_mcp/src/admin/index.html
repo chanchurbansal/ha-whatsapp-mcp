@@ -59,7 +59,7 @@
       <p>Create a read-only secret link for a client that accepts a server URL. Existing chat access rules apply.</p>
       <label for="connector-origin">Public HTTPS origin (optional)</label>
       <input id="connector-origin" type="url" placeholder="https://mcp.example.com">
-      <p>Enter the HTTPS address that forwards to this app’s MCP port, or leave it blank to create an internal path for an OAuth proxy.</p>
+      <p>Prefilled from Home Assistant’s Internet URL when available. You can change it or clear it to create an internal path for an OAuth proxy. Your HTTPS address still needs to route MCP requests to this app.</p>
       <div class="row">
         <button id="issue-connector" type="button">Create secret link</button>
         <button id="revoke-connector" class="secondary" type="button" hidden>Revoke link</button>
