@@ -63,6 +63,7 @@ async function createFixture(t) {
 test('the adapter pairs, recreates a socket after pairing, and restores credentials and signal keys', async (t) => {
   const { adapter, events, statuses, sockets } = await createFixture(t);
   const [first] = sockets;
+  assert.deepEqual(first.options.browser, baileys.Browsers.ubuntu('Chrome'));
   first.ev.emit('connection.update', { qr: 'test-qr' });
   first.ev.emit('creds.update', { me: { name: 'Linked account' } });
   first.options.auth.keys.set({ session: { id: Buffer.from([1, 2, 3]) } });

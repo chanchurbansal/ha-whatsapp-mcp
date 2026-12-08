@@ -147,7 +147,8 @@ export function createWhatsAppAdapter({
       auth ??= openWhatsAppAuth(join(sessionDir, 'credentials.sqlite3'), library);
       const active = library.makeWASocket({
         auth: auth.state,
-        browser: library.Browsers.macOS('Desktop'),
+        // WhatsApp closes the desktop-profile handshake before issuing a pairing QR.
+        browser: library.Browsers.ubuntu('Chrome'),
         logger: protocolLogger,
         markOnlineOnConnect: false,
         syncFullHistory: true,
