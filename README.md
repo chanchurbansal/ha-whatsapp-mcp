@@ -18,7 +18,7 @@ If the phone revokes a linked session, this version shows the old slot as logged
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
 
-In **Chats and access**, recent chats appear first. Search by name, emoji in the name, or phone number. Select a chat to see a contact’s **About** or a group’s description and members. Select the access button beside a chat to edit its rule.
+In **Chats**, the five most recent chats appear first. Search by name, emoji in the name, or phone number to see matches instead. Select **Load more** to reveal five more entries. Select a chat to see a contact’s **About** or a group’s description and members. Select the access button beside a chat to edit its rule.
 
 ## Connect an MCP client
 

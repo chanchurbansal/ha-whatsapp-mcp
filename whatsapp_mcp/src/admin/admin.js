@@ -2,7 +2,9 @@ const el = id => document.getElementById(id)
 const selection = el('accounts')
 const chatSearch = el('chat-query')
 let active
-let page = 0
+let nextOffset = 0
+let searchTimer
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 let chatsRequest = 0
 let detailsRequest = 0
 let accountsRequest = 0
@@ -14,8 +16,8 @@ async function api(path, method = 'GET', data) {
     options.body = JSON.stringify(data ?? {})
   }
   const response = await fetch(new URL(`./api/accounts${path}`, import.meta.url), options)
-  const body = await response.json()
-  if (!response.ok) throw new Error(body.error ?? 'Request failed')
+  const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null
+  if (!response.ok || !body) throw new Error(body?.error ?? `Request failed (${response.status})`)
   return body
 }
 
@@ -51,7 +53,7 @@ function activate(account, updateSettings) {
     el('chat-details').hidden = true
     el('chat-details').replaceChildren()
     el('chat-id').value = ''
-    page = 0
+    chatSearch.value = ''
   }
   if (changed || connected) loadChats().catch(showError)
 }
@@ -74,47 +76,97 @@ async function refresh(selected = selection.value) {
   activate(account, false)
 }
 
-async function loadChats() {
-  if (!active) return
-  const request = ++chatsRequest
-  const params = new URLSearchParams({ query: chatSearch.value, offset: String(page * 50) })
-  const { chats } = await api(`/${active.slug}/chats?${params}`)
-  if (request !== chatsRequest) return
-  el('chats').replaceChildren(...chats.map(chat => {
-    const row = document.createElement('li')
-    const group = chat.id.endsWith('@g.us')
-    const number = /^([0-9]+)@s\.whatsapp\.net$/.exec(chat.id)?.[1]
-    const open = document.createElement('button')
-    open.type = 'button'
-    open.className = 'chat-open'
-    const name = document.createElement('strong')
-    name.textContent = chat.name || (number ? '+' + number : chat.id)
-    const summary = document.createElement('small')
-    const time = chat.lastActivity ? new Date(chat.lastActivity).toLocaleString() : ''
-    summary.textContent = [group ? 'Group' : number && chat.name ? '+' + number : 'Contact', time]
-      .filter(Boolean).join(' · ')
-    open.append(name, summary)
-    open.addEventListener('click', () => showDetails(chat).catch(showError))
-    const edit = document.createElement('button')
-    edit.type = 'button'
-    edit.className = 'secondary'
-    edit.textContent = { allow: 'Allowed', block: 'Blocked' }[chat.policy] ?? 'Account default'
-    edit.setAttribute('aria-label', `Edit access for ${chat.name ?? chat.id}`)
-    edit.addEventListener('click', () => {
-      el('chat-id').value = chat.id
-      el('chat-rule-policy').value = chat.policy ?? ''
-      el('chat-rule-policy').focus()
-    })
-    row.append(open, edit)
-    return row
-  }))
-  if (!chats.length) {
-    const empty = document.createElement('li')
-    empty.textContent = chatSearch.value ? 'No matching chats or contacts.' : 'Synced chats will appear here.'
-    el('chats').append(empty)
+function chatAvatar(name, group) {
+  const badge = document.createElement('span')
+  badge.className = 'chat-avatar'
+  badge.setAttribute('aria-hidden', 'true')
+  const emoji = [...segmenter.segment(name ?? '')]
+    .find(({ segment }) => /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(segment))?.segment
+  const initials = (name ?? '').trim().split(/\s+/u).slice(0, 2)
+    .map(word => segmenter.segment(word)[Symbol.iterator]().next().value?.segment ?? '').join('')
+  badge.textContent = emoji || initials.toLocaleUpperCase() || (group ? '👥' : '👤')
+  return badge
+}
+
+function chatRow(chat) {
+  const row = document.createElement('li')
+  const group = chat.id.endsWith('@g.us')
+  const number = /^([0-9]+)@s\.whatsapp\.net$/.exec(chat.id)?.[1]
+  const open = document.createElement('button')
+  open.type = 'button'
+  open.className = 'chat-open'
+  const copy = document.createElement('span')
+  copy.className = 'chat-copy'
+  const name = document.createElement('strong')
+  name.textContent = chat.name || (number ? '+' + number : chat.id)
+  const summary = document.createElement('small')
+  summary.textContent = group ? 'Group' : number ? '+' + number : 'Contact'
+  copy.append(name, summary)
+  open.append(chatAvatar(chat.name, group), copy)
+  if (chat.lastActivity) {
+    const date = new Date(chat.lastActivity)
+    const time = document.createElement('time')
+    time.dateTime = date.toISOString()
+    time.title = date.toLocaleString()
+    time.textContent = date.toDateString() === new Date().toDateString()
+      ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+      : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    open.append(time)
   }
-  el('previous-page').disabled = page === 0
-  el('next-page').disabled = chats.length < 50
+  open.addEventListener('click', () => showDetails(chat).catch(showError))
+  const edit = document.createElement('button')
+  edit.type = 'button'
+  edit.className = 'secondary'
+  edit.textContent = { allow: 'Allowed', block: 'Blocked' }[chat.policy] ?? 'Account default'
+  edit.setAttribute('aria-label', `Edit access for ${chat.name ?? chat.id}`)
+  edit.addEventListener('click', () => {
+    el('chat-rule-panel').open = true
+    el('chat-id').value = chat.id
+    el('chat-rule-policy').value = chat.policy ?? ''
+    el('chat-rule-policy').focus()
+  })
+  row.append(open, edit)
+  return row
+}
+
+async function loadChats({ append = false } = {}) {
+  if (!active) return
+  clearTimeout(searchTimer)
+  const request = ++chatsRequest
+  const query = chatSearch.value.trim()
+  const list = el('chats')
+  const status = el('chat-list-status')
+  const more = el('load-more')
+  el('chat-list-title').textContent = query ? 'Search results' : 'Recent chats'
+  if (!append) {
+    nextOffset = 0
+    list.replaceChildren()
+    more.hidden = true
+  }
+  list.setAttribute('aria-busy', 'true')
+  status.hidden = true
+  more.disabled = true
+  try {
+    const params = new URLSearchParams({ query, offset: String(nextOffset) })
+    const { chats, hasMore } = await api(`/${active.slug}/chats?${params}`)
+    if (request !== chatsRequest) return
+    list.append(...chats.map(chatRow))
+    nextOffset += chats.length
+    more.hidden = !hasMore
+    if (!nextOffset) {
+      status.textContent = query ? 'No matching chats or contacts.' : 'Synced chats will appear here.'
+      status.hidden = false
+    }
+  } catch (error) {
+    if (request !== chatsRequest) return
+    status.textContent = error.message
+    status.hidden = false
+  } finally {
+    if (request === chatsRequest) {
+      list.setAttribute('aria-busy', 'false')
+      more.disabled = false
+    }
+  }
 }
 
 async function showDetails(chat) {
@@ -209,18 +261,13 @@ el('dismiss').addEventListener('click', () => {
 
 selection.addEventListener('change', () => refresh().catch(showError))
 chatSearch.addEventListener('input', () => {
-  page = 0
-  loadChats().catch(showError)
+  clearTimeout(searchTimer)
+  chatsRequest += 1
+  el('load-more').disabled = true
+  searchTimer = setTimeout(() => loadChats(), 180)
 })
-el('refresh-chats').addEventListener('click', () => loadChats().catch(showError))
-el('previous-page').addEventListener('click', () => {
-  page -= 1
-  loadChats().catch(showError)
-})
-el('next-page').addEventListener('click', () => {
-  page += 1
-  loadChats().catch(showError)
-})
+el('refresh-chats').addEventListener('click', () => loadChats())
+el('load-more').addEventListener('click', () => loadChats({ append: true }))
 
 refresh().catch(showError)
 setInterval(async () => {

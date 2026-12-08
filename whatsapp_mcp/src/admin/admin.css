@@ -53,12 +53,45 @@ button.chat-open {
   background: transparent;
   color: inherit;
   text-align: left;
+  display: flex;
+  align-items: center;
+  gap: .65rem;
   border: 0;
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-button.chat-open:hover { text-decoration: underline; }
+button.chat-open:hover .chat-copy strong { text-decoration: underline; }
 .chat-open small { display: block; margin-top: .25rem; }
 #chat-details { margin-block: .65rem; max-height: 24rem; overflow: auto; }
 #chat-details li { display: list-item; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#chat-list-title { font-size: .95rem; margin: 1rem 0 .25rem; }
+.chat-avatar {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 2.5rem;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  font-size: .85rem;
+  font-weight: 650;
+}
+.chat-copy { min-width: 0; flex: 1; }
+.chat-copy strong, .chat-copy small { display: block; overflow-wrap: anywhere; }
+.chat-open time { white-space: nowrap; font-size: .75rem; }
+#chats > li > .secondary { font-size: .8rem; }
+summary { cursor: pointer; margin-block: .75rem; }
+@media (max-width: 420px) {
+  .chat-open { flex-wrap: wrap; }
+  .chat-open time { margin-left: 3.15rem; }
+}

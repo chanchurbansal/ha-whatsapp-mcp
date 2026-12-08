@@ -195,10 +195,11 @@ export function openAccountStore(accountDir) {
     }),
     listChats: (page, defaultPolicy) => allowedRows('SELECT id, name FROM chats', page, defaultPolicy, false, true),
     listContacts: (page, defaultPolicy) => allowedRows('SELECT id, name FROM contacts', page, defaultPolicy),
-    listPolicyCandidates: page => allowedRows(`
-      SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
-      UNION ALL SELECT id, NULL FROM chat_policy
-    `, page, null, true, true),
+    listPolicyCandidates: (page, { recentOnly = false } = {}) => allowedRows(
+      recentOnly ? 'SELECT id, name FROM chats' : `
+        SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
+        UNION ALL SELECT id, NULL FROM chat_policy
+      `, page, null, true, true),
     knownName(id) {
       const key = canonical(id)
       return db.prepare(`

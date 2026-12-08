@@ -38,6 +38,8 @@
       <p>On your phone, open WhatsApp, then Linked Devices, and scan this code.</p>
       <img id="pairing-qr" alt="WhatsApp linked-device pairing QR code" width="240" height="240">
     </div>
+    <details>
+      <summary>MCP access settings</summary>
     <form id="account-policy">
       <label for="default-policy">Default chat access</label>
       <select id="default-policy">
@@ -51,17 +53,23 @@
         <button id="rotate" class="secondary" type="button">Rotate MCP token</button>
       </div>
     </form>
+    </details>
   </section>
 
   <section id="chat-settings" hidden>
-    <h2>Chats and access</h2>
+    <h2>Chats</h2>
     <div class="row browse">
-      <label for="chat-query">Search recent chats and contacts</label>
+      <label class="visually-hidden" for="chat-query">Search chats and contacts</label>
       <input id="chat-query" type="search" maxlength="200" placeholder="Name, emoji, or phone number">
       <button id="refresh-chats" class="secondary" type="button">Refresh chats</button>
     </div>
-    <ul id="chats"></ul>
+    <h3 id="chat-list-title">Recent chats</h3>
+    <ul id="chats" aria-labelledby="chat-list-title" aria-busy="false"></ul>
+    <p id="chat-list-status" role="status" hidden></p>
+    <button id="load-more" class="secondary" type="button" hidden>Load more</button>
     <section id="chat-details" aria-live="polite" hidden></section>
+    <details id="chat-rule-panel">
+      <summary>Chat access rules</summary>
     <form id="chat-rule">
       <label for="chat-id">WhatsApp chat or contact ID</label>
       <div class="row">
@@ -74,10 +82,7 @@
         <button type="submit">Save exception</button>
       </div>
     </form>
-    <div class="row">
-      <button id="previous-page" class="secondary" type="button" disabled>Previous page</button>
-      <button id="next-page" class="secondary" type="button" disabled>Next page</button>
-    </div>
+    </details>
   </section>
 </main>
 </body>

@@ -30,7 +30,7 @@ function searchPage(search) {
   if (!Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
     throw new RequestError(400, 'Invalid offset')
   }
-  return { query, limit: 50, offset }
+  return { query: query.trim(), limit: 6, offset }
 }
 
 export function adminHandler(accounts, ingressOnly) {
@@ -70,8 +70,9 @@ export function adminHandler(accounts, ingressOnly) {
       return json(res, 200, accounts.update(account, body))
     }
     if (operation === 'chats' && method === 'GET') {
-      const chats = account.store.listPolicyCandidates(searchPage(searchParams))
-      return json(res, 200, { chats })
+      const page = searchPage(searchParams)
+      const matches = account.store.listPolicyCandidates(page, { recentOnly: !page.query })
+      return json(res, 200, { chats: matches.slice(0, 5), hasMore: matches.length > 5 })
     }
     if (operation === 'chat-details' && method === 'GET') {
       const id = searchParams.get('id')

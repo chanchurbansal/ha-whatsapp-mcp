@@ -383,3 +383,27 @@ test('chat search sorts by recent activity and profile details respect member ac
   assert.equal(toolData(await app.tool(account, 'get_chat_details', { chatId: ALICE })).about, 'Available ☀️');
   assertToolDenied(await app.tool(account, 'get_chat_details', { chatId: BOB }));
 });
+
+test('admin chat browsing returns five recent chats and searches contact-only matches', async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Pages');
+  const { events } = app.adapter(account);
+  events.onChats(Array.from({ length: 7 }, (_, n) => ({
+    id: `123${n}@g.us`, name: `Group ${n} 🌿`, lastActivity: historyTimestamp + n,
+  })));
+  events.onContacts([{ id: ALICE, name: 'Alice 🌿' }]);
+  const path = `/api/accounts/${account.slug}/chats`;
+  const first = (await app.admin(path)).body;
+  const next = (await app.admin(path + '?offset=5')).body;
+  assert.deepEqual(first.chats.map(chat => chat.id), ['1236@g.us', '1235@g.us', '1234@g.us', '1233@g.us', '1232@g.us']);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(next.chats.map(chat => chat.id), ['1231@g.us', '1230@g.us']);
+  assert.equal(next.hasMore, false);
+  const query = encodeURIComponent('🌿');
+  const search = (await app.admin(path + '?query=' + query)).body;
+  const moreSearch = (await app.admin(path + '?offset=5&query=' + query)).body;
+  assert.equal(search.chats.length, 5);
+  assert.equal(search.hasMore, true);
+  assert.ok(moreSearch.chats.some(chat => chat.id === ALICE));
+  assert.equal(moreSearch.hasMore, false);
+});
