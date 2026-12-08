@@ -57,9 +57,9 @@
     <details>
       <summary>Connect an AI app</summary>
       <p>Create a read-only secret link for a client that accepts a server URL. Existing chat access rules apply.</p>
-      <label for="connector-origin">Public HTTPS origin</label>
+      <label for="connector-origin">Public HTTPS origin (optional)</label>
       <input id="connector-origin" type="url" placeholder="https://mcp.example.com">
-      <p>Use the HTTPS address that forwards to this app’s MCP port. Creating a link does not publish the endpoint.</p>
+      <p>Enter the HTTPS address that forwards to this app’s MCP port, or leave it blank to create an internal path for an OAuth proxy.</p>
       <div class="row">
         <button id="issue-connector" type="button">Create secret link</button>
         <button id="revoke-connector" class="secondary" type="button" hidden>Revoke link</button>

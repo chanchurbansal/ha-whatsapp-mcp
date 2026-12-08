@@ -251,6 +251,7 @@ function hideConnector() {
 
 function connectorOrigin() {
   const input = el('connector-origin').value.trim()
+  if (!input) return ''
   let url
   try {
     url = new URL(input)

@@ -52,7 +52,7 @@ function decodeMedia(media) {
 }
 
 function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.4' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.5' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
