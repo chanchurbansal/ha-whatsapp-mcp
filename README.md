@@ -4,7 +4,31 @@ This Home Assistant App links WhatsApp accounts and exposes each account to MCP 
 
 ## Install for private testing
 
-On Home Assistant OS, copy the `whatsapp_mcp` directory to the Home Assistant `local_apps` share. Reload the App Store, install **WhatsApp MCP** from **Local apps**, and start it. Open the app's Home Assistant web UI to add an account and pair it using **Linked devices** on the phone.
+Clone the private GitHub repository directly on your Home Assistant OS server. Your GitHub browser sign-in does not give the Home Assistant App Store access to private repositories.
+
+1. On GitHub, create a fine-grained personal access token scoped to **chanchurbansal/ha-whatsapp-mcp** with **Contents: Read-only**. [GitHub token instructions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+2. In Home Assistant, install or open the official **Terminal & SSH** app and select **Open Web UI**. Run:
+
+   ```sh
+   git -c credential.helper= clone --branch main --single-branch \
+     https://github.com/chanchurbansal/ha-whatsapp-mcp.git \
+     /local_apps/ha-whatsapp-mcp
+   ```
+
+   At the prompts, enter your GitHub username and use the token as the password. Enter the token only at the password prompt. If your terminal exposes the same share as `/addons`, use that path in place of `/local_apps`.
+
+3. In Home Assistant, go to **Settings → Apps → Install app**, then choose **⋮ → Check for updates**. Under **Local apps**, select **WhatsApp MCP → Install**. Home Assistant builds the app from the checkout.
+4. Select **Start → Open Web UI**. Add an account and scan its QR code on your phone under WhatsApp **Linked devices**. [Home Assistant local app instructions](https://contributors.home-assistant.io/apps/first-app/)
+
+If you already copied the app into the local apps share, use a single copy of the app there so the Supervisor sees only one `whatsapp_mcp` slug. If terminal access is unavailable, you can download the repository from GitHub using **Code → Download ZIP** and copy the extracted `whatsapp_mcp` folder to the `local_apps` share.
+
+To fetch a newer version, run `git -C /local_apps/ha-whatsapp-mcp -c credential.helper= pull --ff-only` and enter the same credentials when prompted. Then check for updates in the App Store and select **Update** when the repository's app version has increased.
+
+## Install through the App Store after the repository is public
+
+[Open the Add App Repository dialog in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fchanchurbansal%2Fha-whatsapp-mcp) and select **Add**. You can also enter `https://github.com/chanchurbansal/ha-whatsapp-mcp` under **Settings → Apps → Install app → ⋮ → Repositories**. Install **WhatsApp MCP** from the new repository section, then select **Start → Open Web UI**. The public App Store install uses a different app ID from the private local install. [Home Assistant repository instructions](https://contributors.home-assistant.io/apps/guides/repository/)
+
+## Set up WhatsApp
 
 If the phone revokes a linked session, this version shows the old slot as logged out. To pair again, create a new slot under a different name and update the MCP client endpoint and token.
 
