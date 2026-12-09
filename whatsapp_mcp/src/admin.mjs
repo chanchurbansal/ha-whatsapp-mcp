@@ -61,7 +61,7 @@ export function adminHandler(accounts, ingressOnly, oauth) {
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|connector-link|oauth|qr))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|oauth|qr))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
@@ -90,19 +90,13 @@ export function adminHandler(accounts, ingressOnly, oauth) {
     }
     if (operation === 'oauth' && method === 'GET') {
       const config = oauth.config(account.slug)
-      return json(res, 200, { enabled: Boolean(config), native: Boolean(config?.native), url: oauth.url(account.slug) })
+      return json(res, 200, { enabled: Boolean(config), url: oauth.url(account.slug) })
     }
     if (operation === 'oauth' && method === 'POST') {
       const body = objectBody(await readJson(req, 4096))
-      if (body.action === 'enable') return json(res, 200, oauth.enable(account.slug, body.origin, body.native === true))
-      if (body.action === 'approve') return json(res, 200, oauth.approve(account.slug))
+      if (body.action === 'enable') return json(res, 200, oauth.enable(account.slug, body.origin))
       if (body.action === 'disable') return json(res, 200, oauth.disable(account.slug))
       throw new RequestError(400, 'Unknown OAuth action')
-    }
-    if (operation === 'connector-link' && method === 'POST') {
-      const { enabled } = objectBody(await readJson(req, 4096))
-      if (typeof enabled !== 'boolean') throw new RequestError(400, 'Provide a boolean enabled value')
-      return json(res, 200, enabled ? accounts.issueConnector(account) : accounts.revokeConnector(account))
     }
     if (operation === 'rotate-token' && method === 'POST') {
       return json(res, 200, accounts.rotate(account))

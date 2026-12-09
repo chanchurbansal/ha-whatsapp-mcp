@@ -55,36 +55,19 @@
     </form>
     </details>
     <details>
-      <summary>Connect an AI app</summary>
+      <summary>Connect ChatGPT</summary>
       <p>Enable OAuth for read-only access via Home Assistant sign-in. Add this account to the WhatsApp MCP Bridge first.</p>
-      <label for="connector-origin">Public HTTPS origin (optional)</label>
+      <label for="connector-origin">Public HTTPS origin</label>
       <input id="connector-origin" type="url" placeholder="https://mcp.example.com">
-      <p>Prefilled from Home Assistant’s Internet URL when available. Use the HTTPS address that routes OAuth and MCP requests to this app.</p>
+      <p>Prefilled from Home Assistant’s Internet URL when available.</p>
       <div class="row">
         <button id="enable-oauth" type="button">Enable OAuth</button>
-        <button id="approve-oauth" type="button" hidden>Generate approval code</button>
         <button id="disable-oauth" class="secondary" type="button" hidden>Disable OAuth</button>
       </div>
       <div id="oauth-result" hidden>
-        <p>Use this MCP URL with OAuth in your AI client.</p>
+        <p>Use this MCP URL with OAuth in ChatGPT.</p>
         <output id="oauth-url"></output>
-        <div id="oauth-approval-result" hidden>
-          <p>Paste this one-time code into the WhatsApp MCP approval page. It expires in 10 minutes.</p>
-          <output id="oauth-approval"></output>
-        </div>
       </div>
-      <details>
-      <summary>Secret link for legacy clients</summary>
-      <div class="row">
-        <button id="issue-connector" type="button">Create secret link</button>
-        <button id="revoke-connector" class="secondary" type="button" hidden>Revoke link</button>
-      </div>
-      <div id="connector-result" hidden>
-        <p>Copy the link now and keep it private. Creating a new link invalidates the old one.</p>
-        <output id="connector-link" tabindex="0"></output>
-        <button id="hide-connector" class="secondary" type="button">Hide link</button>
-      </div>
-      </details>
     </details>
   </section>
 

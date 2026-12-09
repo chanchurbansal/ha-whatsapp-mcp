@@ -25,11 +25,11 @@ In **Chats**, the five most recent chats appear first. Search by name, emoji in 
 For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the account's bearer token. Configure your MCP client for Streamable HTTP and pass the token in the `Authorization: Bearer <token>` header. Keep the token with the client configuration and rotate it from the app if exposed.
 
 
-### Connect ChatGPT, Claude, Gemini, or Muse
+### Connect ChatGPT
 
 For ChatGPT on Home Assistant OS, use the **WhatsApp MCP Bridge** in this repository. Home Assistant serves the webhook over its existing Internet URL and handles administrator sign-in. The bridge forwards only the configured WhatsApp account paths to the app. The client receives a WhatsApp-scoped OAuth token.
 
-1. Install or update WhatsApp MCP to version **0.1.8** and keep port 8098 unpublished on the host.
+1. Install or update WhatsApp MCP to version **0.1.9** and keep port 8098 unpublished on the host.
 2. Copy `custom_components/whatsapp_mcp_bridge` from this repository to Home Assistant’s `/config/custom_components/` folder. Add the account slug to `configuration.yaml` and restart Home Assistant.
 
    ```yaml
@@ -38,10 +38,10 @@ For ChatGPT on Home Assistant OS, use the **WhatsApp MCP Bridge** in this reposi
        - cbpersonal
    ```
 
-3. In **WhatsApp MCP → Connect an AI app**, confirm the prefilled HTTPS Internet URL and choose **Enable OAuth**. If the account was previously configured with an OAuth approval code, choose **Disable OAuth** once, then enable it again.
+3. In **WhatsApp MCP → Connect ChatGPT**, confirm the prefilled HTTPS Internet URL and choose **Enable OAuth**. If you previously used a secret link or approval code, enable OAuth and update the URL in ChatGPT.
 4. Use the displayed `https://<your-ha-host>/api/webhook/whatsapp_mcp_<account>` URL in ChatGPT. Select **OAuth** with dynamic client registration and complete the Home Assistant sign-in. Refresh or scan the tools. [ChatGPT connector setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 
-OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. Clients that accept custom headers, including Gemini CLI and Muse Code, can also use the standard per-account endpoint with the account bearer token. Sending and group creation are available through that endpoint when enabled in the account settings.
+OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint still supports sending and group creation when enabled in the account settings.
 
 New accounts start with access blocked by default. Allow specific chats or switch to allow by default and block selected chats. Enable the account's write permissions when you want the MCP client to send messages or create groups. Chat rules govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
 

@@ -41,13 +41,10 @@ function activate(account, updateSettings) {
   el('account').hidden = !account
   el('chat-settings').hidden = !account
   if (changed) {
-    hideConnector()
     showOAuth({})
     if (account) loadOAuth(account.slug).catch(showError)
   }
   if (!account) return
-  el('issue-connector').textContent = account.connectorEnabled ? 'Replace secret link' : 'Create secret link'
-  el('revoke-connector').hidden = !account.connectorEnabled
   el('endpoint').textContent = account.endpoint
   el('state').textContent = account.state.replaceAll('_', ' ')
   el('pairing').hidden = !account.pairingAvailable
@@ -250,11 +247,6 @@ submit('chat-rule', async () => {
   await loadChats()
 })
 
-function hideConnector() {
-  el('connector-result').hidden = true
-  el('connector-link').textContent = ''
-}
-
 function connectorOrigin() {
   const input = el('connector-origin').value.trim()
   if (!input) return ''
@@ -263,14 +255,11 @@ function connectorOrigin() {
   return origin
 }
 
-function showOAuth({ enabled = false, url = null, native = false }) {
+function showOAuth({ enabled = false, url = null }) {
   el('oauth-result').hidden = !enabled
   el('oauth-url').textContent = url ?? ''
   el('enable-oauth').hidden = enabled
-  el('approve-oauth').hidden = !enabled || native
   el('disable-oauth').hidden = !enabled
-  el('oauth-approval-result').hidden = true
-  el('oauth-approval').textContent = ''
 }
 
 async function loadOAuth(slug) {
@@ -296,50 +285,8 @@ function oauthAction(id, action, data, render) {
   })
 }
 
-oauthAction('enable-oauth', 'enable', () => ({ origin: connectorOrigin(), native: true }), showOAuth)
+oauthAction('enable-oauth', 'enable', () => ({ origin: connectorOrigin() }), showOAuth)
 oauthAction('disable-oauth', 'disable', () => ({}), showOAuth)
-oauthAction('approve-oauth', 'approve', () => ({}), ({ approval }) => {
-  el('oauth-approval').textContent = approval
-  el('oauth-approval-result').hidden = false
-})
-
-el('issue-connector').addEventListener('click', async () => {
-  const { slug, connectorEnabled } = active
-  if (connectorEnabled && !window.confirm('Replace this account’s secret link? The existing link will stop working.')) return
-  const button = el('issue-connector')
-  button.disabled = true
-  try {
-    const origin = connectorOrigin()
-    const { path } = await api(`/${slug}/connector-link`, 'POST', { enabled: true })
-    if (active?.slug === slug) {
-      el('connector-link').textContent = origin + path
-      el('connector-result').hidden = false
-    }
-    await refresh()
-  } catch (error) {
-    showError(error)
-  } finally {
-    button.disabled = false
-  }
-})
-
-el('revoke-connector').addEventListener('click', async () => {
-  const { slug } = active
-  if (!window.confirm('Revoke this account’s secret connector link?')) return
-  const button = el('revoke-connector')
-  button.disabled = true
-  try {
-    await api(`/${slug}/connector-link`, 'POST', { enabled: false })
-    if (active?.slug === slug) hideConnector()
-    await refresh()
-  } catch (error) {
-    showError(error)
-  } finally {
-    button.disabled = false
-  }
-})
-el('hide-connector').addEventListener('click', hideConnector)
-
 el('rotate').addEventListener('click', async () => {
   const { slug, name } = active
   if (!window.confirm(`Rotate the token for ${name}? Existing clients will need the new token.`)) return

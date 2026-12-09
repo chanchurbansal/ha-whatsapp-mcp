@@ -54,7 +54,7 @@ export async function startServers({
     throw new Error('The standalone admin listener must use a loopback address')
   }
   const accounts = openAccounts(dataDir, adapterFactory, logger)
-  const oauth = createOAuth(dataDir, accounts, nativeFetch)
+  const oauth = createOAuth(dataDir, nativeFetch)
   const pending = new Set()
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth), logger, pending)
   const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)

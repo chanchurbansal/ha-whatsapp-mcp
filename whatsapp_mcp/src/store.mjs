@@ -35,22 +35,8 @@ export function openCatalog(dataDir) {
       allowCreateGroup INTEGER NOT NULL DEFAULT 0
     );
   `)
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS connector_links (
-      slug TEXT PRIMARY KEY REFERENCES accounts(slug),
-      digest BLOB NOT NULL
-    );
-  `)
   return {
-    read: () => db.prepare(`
-      SELECT accounts.*, connector_links.digest AS connectorDigest FROM accounts
-      LEFT JOIN connector_links USING (slug) ORDER BY slug
-    `).all(),
-    saveConnector: (slug, digest) => db.prepare(`
-      INSERT INTO connector_links (slug, digest) VALUES (?, ?)
-      ON CONFLICT (slug) DO UPDATE SET digest = excluded.digest
-    `).run(slug, digest),
-    removeConnector: slug => db.prepare('DELETE FROM connector_links WHERE slug = ?').run(slug),
+    read: () => db.prepare('SELECT * FROM accounts ORDER BY slug').all(),
     add: ({ slug, name, digest }) =>
       db.prepare('INSERT INTO accounts (slug, name, digest) VALUES (?, ?, ?)').run(slug, name, digest),
     save: ({ slug, defaultPolicy, allowSend, allowCreateGroup, digest }) =>
