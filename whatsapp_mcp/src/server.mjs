@@ -5,6 +5,7 @@ import { openAccounts } from './accounts.mjs'
 import { adminHandler } from './admin.mjs'
 import { onError } from './http.mjs'
 import { mcpHandler } from './mcp.mjs'
+import { createOAuth } from './oauth.mjs'
 import { createWhatsAppAdapter } from './whatsapp.mjs'
 
 function createListener(handler, logger, pending) {
@@ -52,15 +53,17 @@ export async function startServers({
     throw new Error('The standalone admin listener must use a loopback address')
   }
   const accounts = openAccounts(dataDir, adapterFactory, logger)
+  const oauth = createOAuth(dataDir, accounts)
   const pending = new Set()
-  const adminServer = createListener(adminHandler(accounts, ingressOnly), logger, pending)
-  const mcpServer = createListener(mcpHandler(accounts, logger), logger, pending)
+  const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth), logger, pending)
+  const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)
   let closing
   const close = () => {
     closing ??= (async () => {
       await Promise.all([closeListener(adminServer), closeListener(mcpServer)])
       // A tool call can still be awaiting WhatsApp after its client has disconnected.
       await Promise.allSettled(pending)
+      oauth.close()
       await accounts.close()
     })()
     return closing

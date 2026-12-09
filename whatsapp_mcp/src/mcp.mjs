@@ -52,7 +52,7 @@ function decodeMedia(media) {
 }
 
 function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.6' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.7' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -146,17 +146,32 @@ function createServer(account, logger, readOnlyConnector) {
   return server
 }
 
-export function mcpHandler(accounts, logger) {
+export function mcpHandler(accounts, logger, oauth) {
   return async (req, res) => {
+    if (await oauth.routes(req, res) !== false) return
     // This listener serves native MCP clients. No browser origin is authorized.
     if (req.headers.origin !== undefined) throw new RequestError(403, 'Browser origins are disabled')
     const match = /^\/mcp\/whatsapp\/([a-z0-9][a-z0-9_-]{0,47})(?:\/connect\/([A-Za-z0-9_-]{43}))?$/.exec(req.url ?? '')
     if (!match) throw new RequestError(404, 'Endpoint not found')
     const [, slug, secret] = match
-    const authenticate = () => secret
-      ? accounts.authenticateConnector(slug, secret)
-      : accounts.authenticate(slug, req.headers.authorization)
-    const account = authenticate()
+    const header = req.headers.authorization
+    const authenticate = () => {
+      if (secret) return { account: accounts.authenticateConnector(slug, secret), readOnly: true }
+      if (oauth.validate(slug, header)) return { account: accounts.get(slug), readOnly: true }
+      return { account: accounts.authenticate(slug, header), readOnly: false }
+    }
+    let auth
+    try {
+      auth = authenticate()
+    } catch (error) {
+      const discovery = !secret && oauth.discovery(slug)
+      if (error.status === 401 && discovery) {
+        return json(res, 401, { error: 'invalid_token' }, {
+          'WWW-Authenticate': `Bearer resource_metadata="${discovery}", scope="whatsapp:read"`,
+        })
+      }
+      throw error
+    }
     if (req.method !== 'POST') {
       return json(res, 405, { jsonrpc: '2.0', id: null,
         error: { code: -32000, message: 'Method not allowed' } }, { Allow: 'POST' })
@@ -164,8 +179,8 @@ export function mcpHandler(accounts, logger) {
 
     const parsedBody = await readJson(req, encodedLimit + 64 * 1024)
     // Reading a video may take time. Reject credentials rotated while the request was uploading.
-    authenticate()
-    const server = createServer(account, logger, Boolean(secret))
+    auth = authenticate()
+    const server = createServer(auth.account, logger, auth.readOnly)
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')

@@ -27,36 +27,23 @@ For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the accoun
 
 ### Connect ChatGPT, Claude, Gemini, or Muse
 
-The app uses Streamable HTTP. Choose the connection method your client supports.
+For cloud clients, configure your existing HTTPS reverse proxy or tunnel to forward these routes to the WhatsApp MCP listener. On the Home Assistant app network the standard install is reachable at `http://54511ec4-whatsapp-mcp:8098`.
 
-| Client | Connection |
+| Routes to forward | Purpose |
 | --- | --- |
-| ChatGPT custom MCP plugin | Use the OAuth webhook URL below. For direct setup, use the secret HTTPS link and select **No authentication**. [ChatGPT setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) |
-| Claude custom connector | Use the OAuth webhook URL below. For direct setup, use the secret HTTPS link and select **No sign in**. [Claude setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) |
-| Gemini CLI | Use the account endpoint with an `Authorization: Bearer <token>` header and HTTP transport. [Gemini CLI setup](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) |
-| Gemini Apps | Where custom apps are available, use the secret HTTPS link if the setup offers a connection without OAuth. [Gemini Apps requirements](https://support.google.com/gemini/answer/17209137) |
-| Muse Code | Configure `transport: streamable_http`, the account endpoint as `url`, and the bearer token in `headers.Authorization`. [Muse Code setup](https://dev.meta.ai/docs/muse-code/extending) |
+| `/mcp/whatsapp/<account>` | One exact MCP route per connected account |
+| `/.well-known/oauth-protected-resource/mcp/whatsapp/<account>` | OAuth discovery for that MCP route |
+| `/.well-known/oauth-authorization-server/oauth/whatsapp` | Authorization server discovery |
+| `/oauth/whatsapp/` | OAuth registration, approval, token, and revocation endpoints |
 
-Clients that require OAuth can use the Home Assistant Webhook Proxy described below. Muse Code is the supported Muse configuration surface.
+Preserve query strings, request bodies, and `Authorization` headers. Keep the admin port (8099) and legacy `/connect/` URLs out of the public routing rules. When sharing a hostname with Home Assistant, route these paths ahead of the existing Home Assistant catch-all. The app’s suggested Internet URL comes from Home Assistant’s settings. Routing is configured separately.
 
-#### Require Home Assistant sign-in over the existing Internet URL
+1. Select the WhatsApp account, open **Connect an AI app**, verify **Public HTTPS origin**, and select **Enable OAuth**.
+2. Enter the MCP URL shown in your client and select **OAuth** with dynamic client registration. ChatGPT supports this under **Plugins → Add custom MCP server**. [ChatGPT connector setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+3. When your client opens the approval page, select **Generate approval code** in the signed-in Home Assistant app panel. Paste the code on the WhatsApp MCP approval page and approve. The code expires in ten minutes and can be used once.
+4. Verify tool discovery in your client. **Disable OAuth** revokes the selected account’s OAuth access and refresh tokens.
 
-Home Assistant’s **Settings → System → Network → Home Assistant URL → Internet** setting supplies the hostname. The Home Assistant Webhook Proxy adds an MCP route on that hostname. The Internet URL by itself reaches Home Assistant Core. The WhatsApp MCP listener runs separately. [Home Assistant remote access](https://www.home-assistant.io/docs/configuration/remote/)
-
-1. In WhatsApp MCP, select the account, open **Connect an AI app**, clear the prefilled **Public HTTPS origin**, and select **Create secret link**. Copy the internal path.
-2. Configure the **Webhook Proxy for HA MCP** with `mcp_server_url` set to `http://54511ec4-whatsapp-mcp:8098` followed by the copied path for the standard App Store install. Keep port `8098` unpublished on the host.
-3. Enable OAuth and select `ha_auth`. Leave the proxy’s `remote_url` blank for Nabu Casa detection. For another hostname, copy the existing Home Assistant **Internet** URL into `remote_url`. Follow the proxy’s first-run setup, including the Home Assistant restart it requests to install its integration.
-4. Use the **remote webhook URL** from the proxy in your OAuth-capable MCP client. Sign in to Home Assistant when prompted. Share only the webhook URL with the client. Keep the upstream secret path inside Home Assistant. [Webhook Proxy configuration and OAuth setup](https://github.com/homeassistant-ai/ha-mcp/blob/master/homeassistant-addon-webhook-proxy/DOCS.md)
-
-This proxy configuration targets one WhatsApp account. In `ha_auth` mode, any Home Assistant user who can authenticate to the proxy receives the configured account’s read scope. WhatsApp chat rules still apply. Use this setup only if that scope is appropriate for the users of the Home Assistant instance. If the proxy already serves HA-MCP, keep that upstream and use a separate OAuth gateway for WhatsApp MCP. The stable and development variants of this proxy share Home Assistant routes and cannot run together.
-
-#### Connect directly through a reverse proxy or tunnel
-
-1. Give cloud clients a reachable HTTPS endpoint using a reverse proxy or tunnel that forwards to this app’s MCP listener on port `8098`. For the Home Assistant store install, a proxy on the app network can target `http://54511ec4-whatsapp-mcp:8098`. Forward only `/mcp/whatsapp/` paths, and omit request paths and authorization headers from proxy logs. Publishing the GitHub repository does not make your MCP endpoint reachable. [HA-MCP remote access reference](https://github.com/homeassistant-ai/ha-mcp/blob/master/homeassistant-addon/DOCS.md)
-2. In WhatsApp MCP, select an account and expand **Connect an AI app**. **Public HTTPS origin** starts with Home Assistant’s configured HTTPS Internet URL when one is available in the app panel. Edit it if your MCP proxy uses a different address, or enter it manually if the field is blank. Select **Create secret link**.
-3. Paste the resulting URL into the client’s custom MCP setup. Start by asking it to list the allowed chats.
-
-The secret link grants read-only access to that account’s permitted chats. Anyone holding the full URL can use it from a network that reaches your endpoint. The full link is shown once and can be revoked or replaced without rotating the account’s bearer token. The bearer-token endpoint also supports writes when enabled in the account settings.
+OAuth grants read-only access to permitted chats. The server uses PKCE and checks which account each token was issued for. Dynamic registration accepts known ChatGPT, Claude, and Google callback URLs. Clients that accept custom headers, including Gemini CLI and Muse Code, may also use the standard per-account endpoint with the bearer token from the app. Sending and group creation are available through that endpoint when enabled in the account settings. [Claude connector setup](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md) · [Muse Code](https://dev.meta.ai/docs/muse-code/extending)
 
 New accounts start with access blocked by default. Allow specific chats or switch to allow by default and block selected chats. Enable the account's write permissions when you want the MCP client to send messages or create groups. Chat rules govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
 

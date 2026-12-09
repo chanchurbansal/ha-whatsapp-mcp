@@ -40,7 +40,11 @@ function activate(account, updateSettings) {
   active = account
   el('account').hidden = !account
   el('chat-settings').hidden = !account
-  if (changed) hideConnector()
+  if (changed) {
+    hideConnector()
+    showOAuth({})
+    if (account) loadOAuth(account.slug).catch(showError)
+  }
   if (!account) return
   el('issue-connector').textContent = account.connectorEnabled ? 'Replace secret link' : 'Create secret link'
   el('revoke-connector').hidden = !account.connectorEnabled
@@ -258,6 +262,46 @@ function connectorOrigin() {
   if (!origin) throw new Error('Enter an HTTPS origin such as https://mcp.example.com')
   return origin
 }
+
+function showOAuth({ enabled = false, url = null }) {
+  el('oauth-result').hidden = !enabled
+  el('oauth-url').textContent = url ?? ''
+  el('enable-oauth').hidden = enabled
+  el('approve-oauth').hidden = !enabled
+  el('disable-oauth').hidden = !enabled
+  el('oauth-approval-result').hidden = true
+  el('oauth-approval').textContent = ''
+}
+
+async function loadOAuth(slug) {
+  const state = await api(`/${slug}/oauth`)
+  if (active?.slug === slug) showOAuth(state)
+}
+
+function oauthAction(id, action, data, render) {
+  const button = el(id)
+  button.addEventListener('click', async () => {
+    const slug = active?.slug
+    if (!slug) return
+    if (action === 'disable' && !window.confirm('Disable OAuth and revoke all OAuth grants for this account?')) return
+    button.disabled = true
+    try {
+      const result = await api(`/${slug}/oauth`, 'POST', { action, ...data() })
+      if (active?.slug === slug) render(result)
+    } catch (error) {
+      showError(error)
+    } finally {
+      button.disabled = false
+    }
+  })
+}
+
+oauthAction('enable-oauth', 'enable', () => ({ origin: connectorOrigin() }), showOAuth)
+oauthAction('disable-oauth', 'disable', () => ({}), showOAuth)
+oauthAction('approve-oauth', 'approve', () => ({}), ({ approval }) => {
+  el('oauth-approval').textContent = approval
+  el('oauth-approval-result').hidden = false
+})
 
 el('issue-connector').addEventListener('click', async () => {
   const { slug, connectorEnabled } = active

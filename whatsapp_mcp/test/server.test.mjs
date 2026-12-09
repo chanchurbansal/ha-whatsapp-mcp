@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -452,4 +453,66 @@ test('secret connector links are opt-in, persistent, read-only, revocable, and a
   assert.equal((await get(replacement.path)).status, 404);
   assert.equal((await app.mcp(first, 'tools/list')).status, 200);
   assert.equal((await app.mcp(second, 'tools/list')).status, 200);
+});
+
+
+test('OAuth discovers tools only after Home Assistant approval and PKCE for the right account', async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('OAuth');
+  const other = await app.account('Other');
+  const origin = 'https://ha.example.com';
+  const resource = origin + account.endpoint;
+  const adminPath = `/api/accounts/${account.slug}/oauth`;
+  const post = (path, fields) => fetch(app.mcpBase + path, {
+    method: 'POST', body: new URLSearchParams(fields), redirect: 'manual',
+  });
+  const enabled = (await app.admin(adminPath, 'POST', { action: 'enable', origin })).body;
+  assert.equal(enabled.url, resource);
+  const challenge = await fetch(app.mcpBase + account.endpoint);
+  assert.equal(challenge.status, 401);
+  assert.match(challenge.headers.get('www-authenticate'), /resource_metadata/);
+  const meta = await (await fetch(app.mcpBase + '/.well-known/oauth-protected-resource' + account.endpoint)).json();
+  assert.equal(meta.resource, resource);
+  const as = await (await fetch(app.mcpBase + '/.well-known/oauth-authorization-server/oauth/whatsapp')).json();
+  assert.ok(as.code_challenge_methods_supported.includes('S256'));
+  const redirect_uri = 'https://chatgpt.com/connector/oauth/test-connector';
+  const registered = await fetch(app.mcpBase + '/oauth/whatsapp/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'none' }),
+  });
+  assert.equal(registered.status, 201, await registered.clone().text());
+  const { client_id } = await registered.json();
+  const verifier = 'x'.repeat(43);
+  const code_challenge = createHash('sha256').update(verifier).digest('base64url');
+  const authorize = await fetch(app.mcpBase + '/oauth/whatsapp/authorize?' + new URLSearchParams({
+    client_id, redirect_uri, response_type: 'code', code_challenge, code_challenge_method: 'S256', resource, state: 'client-state',
+  }), { redirect: 'manual' });
+  const html = await authorize.text();
+  assert.equal(authorize.status, 200, html);
+  const request = html.match(/name="request" value="([A-Za-z0-9_-]+)"/)?.[1];
+  assert.ok(request);
+  const { body: { approval } } = await app.admin(adminPath, 'POST', { action: 'approve' });
+  const denied = await post('/oauth/whatsapp/approve', { request, approval: 'X'.repeat(43) });
+  assert.equal(denied.status, 400);
+  const approved = await post('/oauth/whatsapp/approve', { request, approval });
+  assert.equal(approved.status, 303);
+  assert.equal((await post('/oauth/whatsapp/approve', { request, approval })).status, 400);
+  const callback = new URL(approved.headers.get('location'));
+  assert.equal(callback.searchParams.get('state'), 'client-state');
+  const fields = { grant_type: 'authorization_code', code: callback.searchParams.get('code'), client_id, redirect_uri, resource };
+  const badPkce = await post('/oauth/whatsapp/token', { ...fields, code_verifier: 'a'.repeat(43) });
+  assert.equal(badPkce.status, 400);
+  const token = await post('/oauth/whatsapp/token', { ...fields, code_verifier: verifier });
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token, refresh_token } = await token.json();
+  assert.equal((await app.mcp(other, 'tools/list', undefined, access_token)).status, 401);
+  const tools = result(await app.mcp(account, 'tools/list', undefined, access_token)).tools;
+  assert.ok(tools.some(t => t.name === 'read_messages'));
+  assert.ok(tools.every(t => t.annotations.readOnlyHint));
+  await app.restart();
+  const refresh = await post('/oauth/whatsapp/token', { grant_type: 'refresh_token', refresh_token, client_id, resource });
+  assert.equal(refresh.status, 200, await refresh.clone().text());
+  const renewed = await refresh.json();
+  await app.admin(adminPath, 'POST', { action: 'disable' });
+  assert.equal((await app.mcp(account, 'tools/list', undefined, renewed.access_token)).status, 401);
 });

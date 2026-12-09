@@ -34,7 +34,7 @@ function searchPage(search) {
   return { query: query.trim(), limit: 6, offset }
 }
 
-export function adminHandler(accounts, ingressOnly) {
+export function adminHandler(accounts, ingressOnly, oauth) {
   return async (req, res) => {
     const address = req.socket.remoteAddress?.replace(/^::ffff:/, '')
     if (ingressOnly && address !== ingressAddress) {
@@ -61,7 +61,7 @@ export function adminHandler(accounts, ingressOnly) {
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|connector-link|qr))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|connector-link|oauth|qr))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
@@ -87,6 +87,17 @@ export function adminHandler(accounts, ingressOnly) {
       }
       account.store.setPolicy(chatId, policy)
       return json(res, 200, { chatId: account.store.canonical(chatId), policy })
+    }
+    if (operation === 'oauth' && method === 'GET') {
+      const config = oauth.config(account.slug)
+      return json(res, 200, { enabled: Boolean(config), url: config ? config.origin + accounts.view(account).endpoint : null })
+    }
+    if (operation === 'oauth' && method === 'POST') {
+      const body = objectBody(await readJson(req, 4096))
+      if (body.action === 'enable') return json(res, 200, oauth.enable(account.slug, body.origin))
+      if (body.action === 'approve') return json(res, 200, oauth.approve(account.slug))
+      if (body.action === 'disable') return json(res, 200, oauth.disable(account.slug))
+      throw new RequestError(400, 'Unknown OAuth action')
     }
     if (operation === 'connector-link' && method === 'POST') {
       const { enabled } = objectBody(await readJson(req, 4096))
