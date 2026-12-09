@@ -48,12 +48,13 @@ export async function startServers({
   ingressOnly = false,
   adapterFactory = createWhatsAppAdapter,
   logger = console,
+  nativeFetch,
 }) {
   if (!ingressOnly && !['127.0.0.1', '::1'].includes(adminHost)) {
     throw new Error('The standalone admin listener must use a loopback address')
   }
   const accounts = openAccounts(dataDir, adapterFactory, logger)
-  const oauth = createOAuth(dataDir, accounts)
+  const oauth = createOAuth(dataDir, accounts, nativeFetch)
   const pending = new Set()
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth), logger, pending)
   const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)

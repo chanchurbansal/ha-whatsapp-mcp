@@ -15,6 +15,9 @@ const prefix = '/oauth/whatsapp'
 const issuerMetadata = '/.well-known/oauth-authorization-server' + prefix
 const resourceMetadata = '/.well-known/oauth-protected-resource'
 const resourcePrefix = '/mcp/whatsapp/'
+export const webhookPrefix = '/api/webhook/whatsapp_mcp_'
+const accountSlug = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const nativeAuth = 'http://homeassistant:8123'
 const random = () => randomBytes(32).toString('base64url')
 const hash = value => createHash('sha256').update(value).digest('hex')
 const callbackAllowed = uri => {
@@ -29,7 +32,7 @@ const safe = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[c])
 
-export function createOAuth(dataDir, accounts) {
+export function createOAuth(dataDir, accounts, nativeFetch = fetch) {
   const db = new DatabaseSync(join(dataDir, 'oauth.sqlite'))
   db.exec(`
     CREATE TABLE IF NOT EXISTS oauth_records (
@@ -53,7 +56,8 @@ export function createOAuth(dataDir, accounts) {
   }
   const erase = (kind, id) => del.run(kind, hash(id))
   const config = slug => get('config', slug)
-  const resource = (origin, slug) => origin + resourcePrefix + slug
+  const pathFor = (slug, native) => (native ? webhookPrefix : resourcePrefix) + slug
+  const resource = (origin, slug) => origin + pathFor(slug, config(slug)?.native)
   const originFor = slug => config(slug)?.origin
   const originOf = () => db.prepare("SELECT json_extract(value, '$.origin') AS origin FROM oauth_records WHERE kind = 'config' LIMIT 1").get()?.origin
   const clientStore = {
@@ -87,20 +91,35 @@ export function createOAuth(dataDir, accounts) {
     clientsStore: clientStore,
     async authorize(client, params, res) {
       const requested = params.resource?.href
-      const slug = requested && new URL(requested).pathname.slice(resourcePrefix.length)
-      const origin = slug && originFor(slug)
-      if (!origin || requested !== resource(origin, slug)) throw new InvalidRequestError('Select an enabled WhatsApp MCP account')
+      const requestedPath = requested && new URL(requested).pathname
+      const slug = [resourcePrefix, webhookPrefix].find(path => requestedPath?.startsWith(path))
+      const account = slug && requestedPath.slice(slug.length)
+      const origin = accountSlug.test(account ?? '') && originFor(account)
+      if (!origin || requested !== resource(origin, account)) throw new InvalidRequestError('Select an enabled WhatsApp MCP account')
       if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge) ||
           params.scopes?.some(s => s !== scope && s !== 'offline_access')) {
         throw new InvalidRequestError('Unsupported scope or PKCE challenge')
       }
       const request = random()
-      save('request', request, { slug, resource: requested, client: client.client_id,
-        redirect: params.redirectUri, state: params.state, challenge: params.codeChallenge }, 600)
+      const grant = { slug: account, resource: requested, client: client.client_id,
+        redirect: params.redirectUri, state: params.state, challenge: params.codeChallenge }
+      if (config(account).native) {
+        const verifier = random()
+        const redirect = origin + prefix + '/ha-callback'
+        save('ha-login', request, { ...grant, verifier, nativeRedirect: redirect }, 600)
+        const login = new URL(origin + '/auth/authorize')
+        login.search = new URLSearchParams({ client_id: origin + '/', redirect_uri: redirect, response_type: 'code',
+          state: request, code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+          code_challenge_method: 'S256' })
+        res.setHeader('Referrer-Policy', 'no-referrer')
+        res.redirect(302, login.href)
+        return
+      }
+      save('request', request, grant, 600)
       res.setHeader('Content-Security-Policy', "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
       res.setHeader('Referrer-Policy', 'no-referrer')
       res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect WhatsApp MCP</title>
-        <h1>Approve WhatsApp MCP access</h1><p>${safe(client.client_name || new URL(params.redirectUri).hostname)} requests read access to the allowed chats in <strong>${safe(accounts.get(slug).name)}</strong>.</p>
+        <h1>Approve WhatsApp MCP access</h1><p>${safe(client.client_name || new URL(params.redirectUri).hostname)} requests read access to the allowed chats in <strong>${safe(accounts.get(account).name)}</strong>.</p>
         <p>Sign in to Home Assistant as an admin, open WhatsApp MCP, and generate an approval code for this account. Enter it here to approve access.</p>
         <form method="post" action="${prefix}/approve"><input type="hidden" name="request" value="${request}">
         <label>Approval code <input name="approval" type="password" required autocomplete="off" maxlength="43"></label>
@@ -142,6 +161,46 @@ export function createOAuth(dataDir, accounts) {
   app.use(prefix + '/token', tokenHandler({ provider }))
   app.use(prefix + '/register', clientRegistrationHandler({ clientsStore: clientStore }))
   app.use(prefix + '/revoke', revocationHandler({ provider }))
+  async function postToHA(body) {
+    return nativeFetch(nativeAuth + '/auth/token', { method: 'POST', body, redirect: 'error',
+      signal: AbortSignal.timeout(8000) })
+  }
+  app.get(prefix + '/ha-callback', async (req, res) => {
+    const { code, state } = req.query
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    if (typeof code !== 'string' || !code || code.length > 2048 ||
+        typeof state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(state)) return res.sendStatus(400)
+    const grant = get('ha-login', state)
+    const configNow = grant && config(grant.slug)
+    if (!configNow?.native || grant.nativeRedirect !== configNow.origin + prefix + '/ha-callback') return res.sendStatus(400)
+    erase('ha-login', state)
+    let refresh
+    try {
+      const exchange = await postToHA(new URLSearchParams({ grant_type: 'authorization_code', code,
+        client_id: configNow.origin + '/', redirect_uri: grant.nativeRedirect, code_verifier: grant.verifier }))
+      if (!exchange.ok) return res.status(403).send('Home Assistant rejected the sign-in.')
+      const tokens = await exchange.json()
+      refresh = tokens.refresh_token
+      if (typeof tokens.access_token !== 'string') return res.sendStatus(403)
+      const check = await nativeFetch(nativeAuth + '/api/whatsapp_mcp_bridge/admin', { redirect: 'error',
+        headers: { Authorization: `Bearer ${tokens.access_token}` }, signal: AbortSignal.timeout(8000) })
+      if (check.status !== 204 || !config(grant.slug)?.native) return res.status(403).send('A Home Assistant administrator must approve access.')
+      const appCode = random()
+      // Home Assistant credentials and the internal verifier never enter the client grant.
+      const { verifier, nativeRedirect, ...clientGrant } = grant
+      save('code', appCode, clientGrant, 120)
+      const redirect = new URL(grant.redirect)
+      redirect.searchParams.set('code', appCode)
+      if (grant.state) redirect.searchParams.set('state', grant.state)
+      res.redirect(303, redirect.href)
+    } catch {
+      if (!res.headersSent) res.status(502).send('Could not complete Home Assistant sign-in.')
+    } finally {
+      if (typeof refresh === 'string') {
+        await postToHA(new URLSearchParams({ action: 'revoke', token: refresh })).catch(() => {})
+      }
+    }
+  })
   app.post(prefix + '/approve', express.urlencoded({ extended: false, limit: '2kb' }), (req, res) => {
     const { request, approval } = req.body ?? {}
     if (typeof request !== 'string' || typeof approval !== 'string' ||
@@ -169,16 +228,18 @@ export function createOAuth(dataDir, accounts) {
   return {
     close: () => db.close(),
     config,
-    enable(slug, suppliedOrigin) {
+    url: slug => originFor(slug) && resource(originFor(slug), slug),
+    enable(slug, suppliedOrigin, native = false) {
       const origin = httpsOrigin(suppliedOrigin)
       if (!origin) throw new RequestError(400, 'Enter a public HTTPS origin')
       const existing = originOf()
       if (existing && existing !== origin) throw new RequestError(409, 'Use the same OAuth origin for all enabled accounts')
-      save('config', slug, { slug, origin }, 100 * 365 * 86400)
-      return { url: resource(origin, slug), enabled: true }
+      if (config(slug) && config(slug).native !== native) db.prepare('DELETE FROM oauth_records WHERE slug = ?').run(slug)
+      save('config', slug, { slug, origin, native }, 100 * 365 * 86400)
+      return { url: resource(origin, slug), enabled: true, native }
     },
     approve(slug) {
-      if (!config(slug)) throw new RequestError(409, 'Enable OAuth for this account first')
+      if (!config(slug) || config(slug).native) throw new RequestError(409, 'Manual approval is unavailable for this account')
       db.prepare("DELETE FROM oauth_records WHERE kind = 'approval' AND slug = ?").run(slug)
       const approval = random()
       save('approval', approval, { slug }, 600)
@@ -197,7 +258,7 @@ export function createOAuth(dataDir, accounts) {
     },
     discovery(slug) {
       const origin = originFor(slug)
-      return origin && origin + resourceMetadata + resourcePrefix + slug
+      return origin && origin + resourceMetadata + pathFor(slug, config(slug)?.native)
     },
     routes(req, res) {
       const path = req.url?.split('?')[0]
@@ -213,10 +274,11 @@ export function createOAuth(dataDir, accounts) {
           grant_types_supported: ['authorization_code', 'refresh_token'], scopes_supported: [scope, 'offline_access'] }))
         return true
       }
-      if (path?.startsWith(resourceMetadata + resourcePrefix) && req.method === 'GET') {
-        const slug = path.slice((resourceMetadata + resourcePrefix).length)
+      const metadataPrefix = [resourcePrefix, webhookPrefix].find(p => path?.startsWith(resourceMetadata + p))
+      if (metadataPrefix && req.method === 'GET') {
+        const slug = path.slice((resourceMetadata + metadataPrefix).length)
         const origin = originFor(slug)
-        if (!origin) return false
+        if (!origin || path !== resourceMetadata + pathFor(slug, config(slug)?.native)) return false
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ resource: resource(origin, slug), authorization_servers: [origin + prefix],
           scopes_supported: [scope], bearer_methods_supported: ['header'] }))

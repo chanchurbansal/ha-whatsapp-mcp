@@ -263,11 +263,11 @@ function connectorOrigin() {
   return origin
 }
 
-function showOAuth({ enabled = false, url = null }) {
+function showOAuth({ enabled = false, url = null, native = false }) {
   el('oauth-result').hidden = !enabled
   el('oauth-url').textContent = url ?? ''
   el('enable-oauth').hidden = enabled
-  el('approve-oauth').hidden = !enabled
+  el('approve-oauth').hidden = !enabled || native
   el('disable-oauth').hidden = !enabled
   el('oauth-approval-result').hidden = true
   el('oauth-approval').textContent = ''
@@ -296,7 +296,7 @@ function oauthAction(id, action, data, render) {
   })
 }
 
-oauthAction('enable-oauth', 'enable', () => ({ origin: connectorOrigin() }), showOAuth)
+oauthAction('enable-oauth', 'enable', () => ({ origin: connectorOrigin(), native: true }), showOAuth)
 oauthAction('disable-oauth', 'disable', () => ({}), showOAuth)
 oauthAction('approve-oauth', 'approve', () => ({}), ({ approval }) => {
   el('oauth-approval').textContent = approval

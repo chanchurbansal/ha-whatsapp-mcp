@@ -1,3 +1,4 @@
+import { webhookPrefix } from './oauth.mjs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
@@ -52,7 +53,7 @@ function decodeMedia(media) {
 }
 
 function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.7' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.8' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -152,12 +153,15 @@ export function mcpHandler(accounts, logger, oauth) {
     // This listener serves native MCP clients. No browser origin is authorized.
     if (req.headers.origin !== undefined) throw new RequestError(403, 'Browser origins are disabled')
     const match = /^\/mcp\/whatsapp\/([a-z0-9][a-z0-9_-]{0,47})(?:\/connect\/([A-Za-z0-9_-]{43}))?$/.exec(req.url ?? '')
-    if (!match) throw new RequestError(404, 'Endpoint not found')
-    const [, slug, secret] = match
+    const webhook = req.url?.startsWith(webhookPrefix) && req.url.slice(webhookPrefix.length)
+    const slug = webhook || match?.[1]
+    const secret = match?.[2]
+    if (!slug || (webhook && !oauth.config(slug)?.native)) throw new RequestError(404, 'Endpoint not found')
     const header = req.headers.authorization
     const authenticate = () => {
       if (secret) return { account: accounts.authenticateConnector(slug, secret), readOnly: true }
       if (oauth.validate(slug, header)) return { account: accounts.get(slug), readOnly: true }
+      if (webhook) throw new RequestError(401, 'OAuth token required')
       return { account: accounts.authenticate(slug, header), readOnly: false }
     }
     let auth

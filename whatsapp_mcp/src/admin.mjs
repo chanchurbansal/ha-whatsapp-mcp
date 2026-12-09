@@ -90,11 +90,11 @@ export function adminHandler(accounts, ingressOnly, oauth) {
     }
     if (operation === 'oauth' && method === 'GET') {
       const config = oauth.config(account.slug)
-      return json(res, 200, { enabled: Boolean(config), url: config ? config.origin + accounts.view(account).endpoint : null })
+      return json(res, 200, { enabled: Boolean(config), native: Boolean(config?.native), url: oauth.url(account.slug) })
     }
     if (operation === 'oauth' && method === 'POST') {
       const body = objectBody(await readJson(req, 4096))
-      if (body.action === 'enable') return json(res, 200, oauth.enable(account.slug, body.origin))
+      if (body.action === 'enable') return json(res, 200, oauth.enable(account.slug, body.origin, body.native === true))
       if (body.action === 'approve') return json(res, 200, oauth.approve(account.slug))
       if (body.action === 'disable') return json(res, 200, oauth.disable(account.slug))
       throw new RequestError(400, 'Unknown OAuth action')

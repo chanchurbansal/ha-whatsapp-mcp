@@ -58,7 +58,7 @@ async function respondWithJson(response) {
   return body ? JSON.parse(body) : undefined;
 }
 
-async function fixture(t, { ingressOnly = false } = {}) {
+async function fixture(t, { ingressOnly = false, nativeFetch } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ha-whatsapp-mcp-'));
   const provider = fakeWhatsApp();
   let servers;
@@ -78,6 +78,7 @@ async function fixture(t, { ingressOnly = false } = {}) {
       mcpPort: 0,
       ingressOnly,
       adapterFactory: provider.adapterFactory,
+      nativeFetch,
     });
     adminBase = `http://127.0.0.1:${servers.adminServer.address().port}`;
     mcpBase = `http://127.0.0.1:${servers.mcpServer.address().port}`;
@@ -515,4 +516,70 @@ test('OAuth discovers tools only after Home Assistant approval and PKCE for the 
   const renewed = await refresh.json();
   await app.admin(adminPath, 'POST', { action: 'disable' });
   assert.equal((await app.mcp(account, 'tools/list', undefined, renewed.access_token)).status, 401);
+});
+
+
+test('the webhook delegates login to Home Assistant and exposes only WhatsApp-scoped tokens', async (t) => {
+  const calls = [];
+  let admin = false;
+  const app = await fixture(t, { nativeFetch: async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/admin')) {
+      assert.equal(options.headers.Authorization, 'Bearer private-home-assistant-access');
+      return new Response(null, { status: admin ? 204 : 403 });
+    }
+    if (options.body.get('action') === 'revoke') return new Response(null, { status: 200 });
+    return Response.json({ access_token: 'private-home-assistant-access', refresh_token: 'private-core-refresh' });
+  } });
+  const account = await app.account('Native');
+  const issuer = 'https://ha.example.com';
+  const webhook = '/api/webhook/whatsapp_mcp_native';
+  const resource = issuer + webhook;
+  const configured = await app.admin('/api/accounts/native/oauth', 'POST', { action: 'enable', origin: issuer, native: true });
+  assert.equal(configured.body.url, resource);
+  const resourceResponse = await fetch(app.mcpBase + webhook);
+  assert.equal(resourceResponse.status, 401);
+  assert.match(resourceResponse.headers.get('www-authenticate'), /oauth-protected-resource\/api\/webhook/);
+  const redirect_uri = 'https://chatgpt.com/connector/oauth/test-connector';
+  const client = await fetch(app.mcpBase + '/oauth/whatsapp/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'none' }),
+  });
+  assert.equal(client.status, 201);
+  const { client_id } = await client.json();
+  const verifier = 'x'.repeat(43);
+  const code_challenge = createHash('sha256').update(verifier).digest('base64url');
+  const args = new URLSearchParams({ client_id, redirect_uri, response_type: 'code', code_challenge,
+    code_challenge_method: 'S256', resource, state: 'outer-state' });
+  async function login() {
+    const response = await fetch(app.mcpBase + '/oauth/whatsapp/authorize?' + args, { redirect: 'manual' });
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(redirect.origin + redirect.pathname, issuer + '/auth/authorize');
+    assert.equal(redirect.searchParams.get('code_challenge_method'), 'S256');
+    return fetch(app.mcpBase + '/oauth/whatsapp/ha-callback?' +
+      new URLSearchParams({ code: 'native-code', state: redirect.searchParams.get('state') }), { redirect: 'manual' });
+  }
+  assert.equal((await login()).status, 403);
+  admin = true;
+  const approved = await login();
+  assert.equal(approved.status, 303);
+  const redirect = new URL(approved.headers.get('location'));
+  assert.equal(redirect.searchParams.get('state'), 'outer-state');
+  const token = await fetch(app.mcpBase + '/oauth/whatsapp/token', {
+    method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code', code: redirect.searchParams.get('code'),
+      client_id, redirect_uri, resource, code_verifier: verifier }),
+  });
+  assert.equal(token.status, 200, await token.clone().text());
+  const { access_token } = await token.json();
+  assert.notEqual(access_token, 'private-home-assistant-access');
+  assert.ok(calls.some(({ options }) => options.body?.get('action') === 'revoke'));
+  const request = token => fetch(app.mcpBase + webhook, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal((await request(account.token)).status, 401);
+  const tools = await (await request(access_token)).json();
+  assert.ok(tools.result.tools.length);
+  assert.ok(tools.result.tools.every(tool => tool.annotations.readOnlyHint));
 });
