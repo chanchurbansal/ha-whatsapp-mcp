@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Search message text across the local cache while filtering blocked chats before returning results.
+- Add replies, contact mentions, polls, reactions, scheduled-event creation and RSVP, and sending audio, voice notes, documents, and stickers.
+- Track incoming call notifications and synced call-log messages; expose permitted call records and cached scheduled events.
+- Preserve WhatsApp Web community group links where available and expose linked groups with their permission-filtered metadata.
+- Add the `parentGroupId` chat-storage migration.
+
 ## 1.0.9
 
 - Refresh the setup and troubleshooting guidance, including how to find a failure by its request reference.

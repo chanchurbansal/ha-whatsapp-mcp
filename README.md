@@ -61,11 +61,17 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
+| `search_messages` | Search message text across the permitted local cache; it does not fetch additional WhatsApp history. |
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
-| `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit user approval for each exact recipient and message before every call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
+| `send_message` | Send text or supported media, optionally as a reply or with permitted contact mentions. Include WhatsApp `@number` markers in the text for IDs passed in `mentions`. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit approval of the exact chat, content, quoted message, media, and mentions before each call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
+| `send_poll`, `vote_in_poll`, `get_poll_results` | Create polls, vote, and read poll votes in permitted chats. Writes require Read and send permission and explicit approval for each action. |
+| `react_to_message` | Add or remove an emoji reaction in a permitted chat. Requires Read and send permission and explicit approval of the target and emoji. |
+| `create_event`, `respond_to_event`, `list_events` | Create scheduled events, RSVP, and list event messages available in the local cache. Event listing reflects synced messages from this release onward; older cached rows are not backfilled. Writes require Read and send permission and explicit approval. |
+| `list_calls` | Read locally tracked call records from permitted chats. Incoming-call tracking begins with this release and does not backfill older calls. WhatsApp Web does not provide complete call outcomes or duration through the event. |
+| `list_community_groups` | List permitted synced groups linked to a permitted community when WhatsApp Web provides that relationship. Use **Refresh chats and contacts** to sync relationships. Community support in the underlying library is incomplete. |
 | `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Set the new group to Read only or Read and send before reading it or sending messages. |
 
-The media formats supported by the send tool are JPEG, PNG, WebP, MP4, and 3GPP. The read tool returns text, captions, and basic media metadata from synced messages.
+Supported send types include JPEG, PNG, WebP, MP4, 3GPP, common audio formats, OGG/WebM voice notes, PDF, plain text, CSV, Office documents, ZIP, and WebP stickers. The read tool returns text, captions, and basic media metadata from synced messages. Availability depends on the WhatsApp Web session and current library support.
 
 ### Drain and resume the message feed
 

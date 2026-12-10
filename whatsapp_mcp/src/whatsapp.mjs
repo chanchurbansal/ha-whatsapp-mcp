@@ -2,7 +2,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { classifyError, logFailure, publicErrorMessage, retryDelay, retryTransient } from './diagnostics.mjs';
 
-const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt']);
+const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt', 'call_log', 'poll_creation', 'scheduled_event_creation']);
 
 function serialized(value) {
   if (typeof value === 'string') return value;
@@ -15,6 +15,21 @@ function normalizeId(value) {
 
 function webId(value) {
   return normalizeId(value).replace(/@s\.whatsapp\.net$/, '@c.us');
+}
+
+function messageChatId(message) {
+  const from = normalizeId(message?.from)
+  return from.endsWith('@g.us') ? from : normalizeId(message?.fromMe ? message?.to : message?.from)
+}
+
+async function findMessageInChat(client, chatId, messageId) {
+  const remoteChatId = webId(chatId)
+  for (const fromMe of ['true', 'false']) {
+    let message
+    try { message = await client.getMessageById(`${fromMe}_${remoteChatId}_${messageId}`) } catch {}
+    if (message && messageChatId(message) === normalizeId(remoteChatId)) return message
+  }
+  return null
 }
 
 function isPerson(id) {
@@ -47,6 +62,7 @@ function toChat(chat, fallbackName) {
   return {
     id,
     name: chat.name || fallbackName || null,
+    ...(chat.parentGroupId ? { parentGroupId: normalizeId(chat.parentGroupId) } : {}),
     ...(lastActivity ? { lastActivity } : {}),
   };
 }
@@ -72,7 +88,7 @@ function toMessage(message, selfId) {
     timestamp,
     fromMe: Boolean(message.fromMe),
     text: typeof message.body === 'string' ? message.body : '',
-    ...(type ? { mediaType: type === 'ptt' ? 'audio' : type } : {}),
+    ...(type ? { mediaType: ({ ptt: 'audio', poll_creation: 'poll', scheduled_event_creation: 'event' })[type] ?? type } : {}),
   };
 }
 
@@ -373,6 +389,21 @@ export function createWhatsAppAdapter({
         if (current !== generation) return;
         void track(emitMessage(message, current), 'whatsapp.message_event');
       });
+      active.on('incoming_call', call => {
+        if (client !== active || current !== generation || !call?.peerJid || call.isGroup) return;
+        const peerId = normalizeId(call.peerJid);
+        const timestamp = unixMillis(call.timestamp) ?? Date.now();
+        const message = {
+          id: `call-${String(call.id ?? timestamp)}`,
+          chatId: peerId,
+          senderId: call.outgoing ? normalizeId(active.info?.wid) : peerId,
+          timestamp,
+          fromMe: Boolean(call.outgoing),
+          text: '',
+          mediaType: 'call_log',
+        };
+        void track(persist('whatsapp.call_persist', () => onMessages([message])), 'whatsapp.call_event');
+      });
       active.on('contact_changed', (_message, _oldId, newId) => {
         if (client !== active || current !== generation || !newId) return;
         void track(active.getContactById(newId).then(emitContact), 'whatsapp.contact_changed', 'warn');
@@ -484,16 +515,87 @@ export function createWhatsAppAdapter({
       })().finally(() => { forcedSnapshot = undefined })
       return forcedSnapshot
     },
-    async sendMessage(chatId, { text, media }) {
+    async sendMessage(chatId, { text, media, replyToMessageId, mentions = [] }) {
       const active = connectedClient();
       const target = webId(chatId);
+      let quotedMessageId
+      if (replyToMessageId) {
+        const quoted = await findMessageInChat(active, chatId, replyToMessageId)
+        if (!quoted) throw new Error('Reply target was not found in the requested chat.')
+        quotedMessageId = quoted.id._serialized
+      }
       const content = media
         ? new library.MessageMedia(media.mimeType, Buffer.from(media.data).toString('base64'))
         : text;
-      const sent = await active.sendMessage(target, content, media && text ? { caption: text } : undefined);
+      const options = {
+        ...(media && text ? { caption: text } : {}),
+        ...(quotedMessageId ? { quotedMessageId } : {}),
+        ...(mentions.length ? { mentions: mentions.map(webId) } : {}),
+        ...(media?.type === 'ptt' ? { sendAudioAsVoice: true } : {}),
+        ...(media?.type === 'document' ? { sendMediaAsDocument: true, filename: media.filename } : {}),
+        ...(media?.type === 'sticker' ? { sendMediaAsSticker: true } : {}),
+      };
+      const sent = await active.sendMessage(target, content, Object.keys(options).length ? options : undefined);
       const id = sent?.id?.id ?? sent?.id?._serialized;
       if (!id) throw new Error('WhatsApp did not confirm the send.');
       return { id };
+    },
+    async sendPoll(chatId, { question, options, allowMultipleAnswers }) {
+      const active = connectedClient();
+      const poll = new library.Poll(question, options, { allowMultipleAnswers });
+      const sent = await active.sendMessage(webId(chatId), poll);
+      const id = sent?.id?.id ?? sent?.id?._serialized;
+      if (!id) throw new Error('WhatsApp did not confirm the poll send.');
+      return { id };
+    },
+    async sendEvent(chatId, { name, startTime, description, location, endTime }) {
+      const active = connectedClient();
+      const event = new library.ScheduledEvent(name, new Date(startTime), {
+        description,
+        location,
+        endTime: endTime ? new Date(endTime) : undefined,
+        callType: 'none',
+      });
+      const sent = await active.sendMessage(webId(chatId), event);
+      const id = sent?.id?.id ?? sent?.id?._serialized;
+      if (!id) throw new Error('WhatsApp did not confirm the event send.');
+      return { id };
+    },
+    async respondToEvent(chatId, messageId, response) {
+      const active = connectedClient();
+      const message = await findMessageInChat(active, chatId, messageId)
+      if (!message || message.type !== 'scheduled_event_creation') {
+        throw new Error('Event message was not found in the requested chat.');
+      }
+      const confirmed = await active.sendResponseToScheduledEvent(response, message.id._serialized);
+      if (!confirmed) throw new Error('WhatsApp did not confirm the event response.');
+      return { id: messageId, response };
+    },
+    async votePoll(chatId, messageId, selectedOptions) {
+      const active = connectedClient();
+      const message = await findMessageInChat(active, chatId, messageId)
+      if (!message || message.type !== 'poll_creation') {
+        throw new Error('Poll message was not found in the requested chat.');
+      }
+      await message.vote(selectedOptions);
+      return { id: messageId };
+    },
+    async getPollVotes(chatId, messageId) {
+      const active = connectedClient();
+      const message = await findMessageInChat(active, chatId, messageId)
+      if (!message || message.type !== 'poll_creation') {
+        throw new Error('Poll message was not found in the requested chat.');
+      }
+      return message.getPollVotes();
+    },
+    async reactToMessage(chatId, messageId, emoji) {
+      const active = connectedClient();
+      const message = await findMessageInChat(active, chatId, messageId)
+      if (!message) {
+        throw new Error('Message was not found in the requested chat.');
+      }
+      await message.react(emoji);
+      return { id: messageId };
     },
     async createGroup(subject, participantIds) {
       const active = connectedClient();
