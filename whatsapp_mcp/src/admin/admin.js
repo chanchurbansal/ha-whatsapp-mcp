@@ -223,22 +223,12 @@ async function refreshVisibleChats() {
   const query = chatSearch.value.trim()
   const permission = permissionFilter.value
   const loadedCount = Math.max(nextOffset, 5)
-  const refreshed = []
   const more = el('load-more')
-  let hasMore = false
-  let offset = 0
   list.setAttribute('aria-busy', 'true')
 
   try {
-    while (offset < loadedCount) {
-      const params = new URLSearchParams({ query, offset: String(offset), permission })
-      const page = await api(`/${slug}/chats?${params}`)
-      if (request !== chatsRequest || active?.slug !== slug) return
-      refreshed.push(...page.chats)
-      hasMore = page.hasMore
-      if (!page.chats.length) break
-      offset += page.chats.length
-    }
+    const params = new URLSearchParams({ query, offset: '0', permission, limit: String(loadedCount) })
+    const { chats: refreshed, hasMore } = await api(`/${slug}/chats?${params}`)
     if (request !== chatsRequest || active?.slug !== slug) return
     list.replaceChildren(...refreshed.map(chatRow))
     nextOffset = refreshed.length

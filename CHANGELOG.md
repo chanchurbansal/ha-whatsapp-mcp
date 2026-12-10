@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- Use the persisted chat activity value for recent-chat ordering instead of recalculating it from message history on each query.
+- Refresh all currently loaded chat rows in one database request rather than sequentially refetching each page.
+- Update chat activity directly when each message is persisted, and backfill existing activity values once.
+
 ## 1.0.4
 
 - Reuse a successful per-account WhatsApp chat and contact snapshot for up to 24 hours, while continuing to persist incremental messages and contact updates.

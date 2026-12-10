@@ -28,10 +28,14 @@ function staticResponse(res, [type, body]) {
 function searchPage(search) {
   const query = (search.get('query') ?? '').slice(0, 200)
   const offset = Number(search.get('offset') ?? '0')
+  const pageSize = Number(search.get('limit') ?? '5')
   if (!Number.isInteger(offset) || offset < 0 || offset > 1_000_000) {
     throw new RequestError(400, 'Invalid offset')
   }
-  return { query: query.trim(), limit: 6, offset }
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
+    throw new RequestError(400, 'Invalid page size')
+  }
+  return { query: query.trim(), limit: pageSize + 1, offset }
 }
 
 export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = async () => {}) {
@@ -98,7 +102,7 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       const matches = account.store.listPolicyCandidates(page, {
         recentOnly: !page.query && permission === 'all', permission,
       })
-      return json(res, 200, { chats: matches.slice(0, 5), hasMore: matches.length > 5 })
+      return json(res, 200, { chats: matches.slice(0, page.limit - 1), hasMore: matches.length >= page.limit })
     }
     if (operation === 'chat-details' && method === 'GET') {
       const id = searchParams.get('id')

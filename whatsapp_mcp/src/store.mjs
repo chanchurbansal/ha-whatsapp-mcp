@@ -120,6 +120,19 @@ export function openAccountStore(accountDir) {
   if (!db.prepare('PRAGMA table_info(chats)').all().some(column => column.name === 'lastActivity')) {
     db.exec('ALTER TABLE chats ADD COLUMN lastActivity INTEGER')
   }
+  db.exec('CREATE INDEX IF NOT EXISTS chats_by_activity ON chats (lastActivity DESC, id)')
+
+  if (!db.prepare('SELECT 1 FROM store_meta WHERE key = ?').get('chat_activity_backfilled')) {
+    db.exec(`
+      UPDATE chats SET lastActivity = (
+        SELECT max(messages.timestamp) FROM messages WHERE messages.chatId = chats.id
+      )
+      WHERE lastActivity IS NULL OR lastActivity < (
+        SELECT max(messages.timestamp) FROM messages WHERE messages.chatId = chats.id
+      )
+    `)
+    db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?)').run('chat_activity_backfilled', '1')
+  }
 
   db.function('search_key', { deterministic: true }, value =>
     String(value ?? '').normalize('NFKC').toLowerCase())
@@ -184,19 +197,12 @@ export function openAccountStore(accountDir) {
             SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id)
           ) ORDER BY contacts.id LIMIT 1
         ), max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END),
-          max(source.name)) AS name
+          max(source.name)) AS name${recent ? ', max(source.lastActivity) AS lastActivity' : ''}
         FROM (${source}) AS source LEFT JOIN aliases ON aliases.lid = source.id
         GROUP BY coalesce(aliases.pn, source.id)
       ),
       results AS (
-        SELECT id, name,
-        ${recent ? `(SELECT max(activity) FROM (
-          SELECT max(timestamp) AS activity FROM messages WHERE chatId = canonical_rows.id
-            OR chatId IN (SELECT lid FROM aliases WHERE pn = canonical_rows.id)
-          UNION ALL
-          SELECT max(lastActivity) FROM chats WHERE chats.id = canonical_rows.id
-            OR chats.id IN (SELECT lid FROM aliases WHERE pn = canonical_rows.id)
-        ))` : 'NULL'} AS lastActivity, (
+        SELECT id, name${recent ? ', lastActivity' : ', NULL AS lastActivity'}, (
           SELECT policy FROM chat_policy
           WHERE chat_policy.id = canonical_rows.id OR chat_policy.id IN (
             SELECT lid FROM aliases WHERE pn = canonical_rows.id
@@ -210,7 +216,7 @@ export function openAccountStore(accountDir) {
       ${administrative
     ? "AND (? = 'all' OR (? = 'default' AND policy IS NULL) OR policy = ?)"
     : "AND coalesce(policy, 'block') IN ('read', 'read_send')"}
-      ORDER BY lastActivity DESC, search_key(coalesce(name, id)), id LIMIT ? OFFSET ?
+      ORDER BY ${recent ? 'lastActivity DESC, ' : ''}search_key(coalesce(name, id)), id LIMIT ? OFFSET ?
     `
     const term = query.trim()
     const digits = /^\+?[0-9 ()-]+$/.test(term) ? term.replace(/[^0-9]/g, '') : ''
@@ -246,7 +252,7 @@ export function openAccountStore(accountDir) {
       const firstSeenAt = Date.now()
       applyBatch(db, items, message => {
         if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
-        putChat.run(message.chatId, null, null)
+        putChat.run(message.chatId, null, message.timestamp)
         putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
           message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null, firstSeenAt)
       })
@@ -268,10 +274,10 @@ export function openAccountStore(accountDir) {
       save.run('snapshot_owner', ownerId)
       save.run('snapshot_synced_at', String(syncedAt))
     },
-    listChats: page => allowedRows('SELECT id, name FROM chats', page, false, true),
+    listChats: page => allowedRows('SELECT id, name, lastActivity FROM chats', page, false, true),
     listContacts: page => allowedRows('SELECT id, coalesce(savedName, name) AS name FROM contacts', page),
     listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) => allowedRows(
-      recentOnly ? 'SELECT id, name FROM chats' : `
+      recentOnly ? 'SELECT id, name, lastActivity FROM chats' : `
         SELECT id, name FROM chats UNION ALL SELECT id, coalesce(savedName, name) AS name FROM contacts
         UNION ALL SELECT id, NULL FROM chat_policy
       `, page, true, true, permission),
