@@ -101,7 +101,7 @@ test('the adapter translates Baileys history events and skips view-once messages
   const { contacts, messages, chats, aliases, sockets } = await createFixture(t);
   sockets[0].ev.emit('messaging-history.set', {
     chats: [{ id: '333@lid', name: 'Conversation' }],
-    contacts: [{ id: '333@lid', name: 'Contact' }],
+    contacts: [{ id: '333@lid', name: 'Saved contact', notify: 'WhatsApp profile' }],
     lidPnMappings: [{ lid: '333@lid', pn: '123@s.whatsapp.net' }],
     messages: [
       { key: { id: 'm1', remoteJid: '333@lid' }, messageTimestamp: 100, message: { conversation: '🌻' } },
@@ -115,7 +115,7 @@ test('the adapter translates Baileys history events and skips view-once messages
   });
   assert.deepEqual(aliases, [{ lid: '333@lid', pn: '123@s.whatsapp.net' }]);
   assert.deepEqual(chats[0], { id: '333@lid', name: 'Conversation' });
-  assert.deepEqual(contacts, [{ id: '333@lid', name: 'Contact' }]);
+  assert.deepEqual(contacts, [{ id: '333@lid', name: 'WhatsApp profile' }]);
   assert.deepEqual(messages, [
     { id: 'm1', chatId: '333@lid', senderId: '333@lid', timestamp: 100_000, fromMe: false, text: '🌻' },
   ]);
