@@ -58,7 +58,11 @@ export async function startServers({
   const oauth = createOAuth(dataDir, nativeFetch)
   const pending = new Set()
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth, async () => {
-    await syncBridgeIntegration(accounts.list(), logger)
+    try {
+      await syncBridgeIntegration(accounts.list(), logger)
+    } catch (error) {
+      logger.warn(`Bridge account synchronization will retry: ${error.message}`)
+    }
   }), logger, pending)
   const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)
   let closing

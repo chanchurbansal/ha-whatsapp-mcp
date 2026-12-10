@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12
+
+- Keep retrying bridge setup after the Home Assistant restart needed to load newly installed integration code.
+- Avoid reloading the bridge config entry when its account list has not changed.
+
 ## 0.1.11
 
 - Update the ChatGPT connection troubleshooting steps for the automatic bridge setup.

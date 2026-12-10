@@ -1,6 +1,5 @@
 import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 
 const domain = 'whatsapp_mcp_bridge'
 const componentSource = '/app/custom_components/whatsapp_mcp_bridge'
@@ -68,12 +67,16 @@ async function coreRequest(token, path, method = 'GET', body) {
   return content ? JSON.parse(content) : undefined
 }
 
-async function ensureConfigEntry(token, logger) {
+async function ensureConfigEntry(token, logger, reloadExisting) {
   const entries = await coreRequest(token, '/config/config_entries/entry')
   const existing = entries.find(entry => entry.domain === domain)
   if (existing) {
-    await coreRequest(token, `/config/config_entries/entry/${existing.entry_id}/reload`, 'POST')
-    logger.info('Reloaded WhatsApp MCP Bridge config entry')
+    if (reloadExisting) {
+      await coreRequest(token, `/config/config_entries/entry/${existing.entry_id}/reload`, 'POST')
+      logger.info('Reloaded WhatsApp MCP Bridge config entry after account list update')
+    } else {
+      logger.info('WhatsApp MCP Bridge config entry is present')
+    }
     return true
   }
 
@@ -111,13 +114,13 @@ export async function syncBridgeIntegration(accounts, logger) {
 
   try {
     const restartRequired = await installComponent(logger)
-    await saveAccounts(accounts, logger)
+    const accountsChanged = await saveAccounts(accounts, logger)
     if (restartRequired) {
       await notifyRestart(token, logger)
       return
     }
 
-    await ensureConfigEntry(token, logger)
+    await ensureConfigEntry(token, logger, accountsChanged)
   } catch (error) {
     logger.warn(`Bridge integration setup will retry: ${error.message}`)
     throw error
@@ -125,16 +128,19 @@ export async function syncBridgeIntegration(accounts, logger) {
 }
 
 export async function startBridgeSetup(accounts, logger) {
-  for (let attempt = 1; attempt <= 12; attempt += 1) {
+  if (!process.env.SUPERVISOR_TOKEN) {
+    logger.warn('Bridge auto-install is disabled because SUPERVISOR_TOKEN is unavailable')
+    return
+  }
+
+  async function checkAgain() {
     try {
       await syncBridgeIntegration(accounts(), logger)
-      return
     } catch {
-      if (attempt < 12) {
-        logger.info(`Retrying bridge setup (${attempt + 1}/12)`)
-        await delay(5000)
-      }
+      logger.info('Bridge setup is not ready yet. It will retry in 30 seconds.')
     }
+    const timer = setTimeout(checkAgain, 30_000)
+    timer.unref()
   }
-  logger.error('Bridge auto-setup did not complete. Check the app log and Home Assistant Supervisor API access.')
+  await checkAgain()
 }
