@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.18
+
+- Store an address-book name separately from the WhatsApp profile name when the adapter provides it; preserve that priority across later profile-only updates.
+- Log OAuth callback receipt and sanitized rejection reasons to identify missing, malformed, or expired callback state without logging credentials or state values.
+
 ## 0.1.17
 
 - Replace the chat access rules form with a three-way Blocked, Read only, and Read and send control on each chat; delay filter-driven removal by five seconds after a change.

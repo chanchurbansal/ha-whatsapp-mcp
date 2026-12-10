@@ -36,7 +36,7 @@ const callbackAllowed = uri => {
     (/^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(u.pathname) || u.pathname === '/connector_platform_oauth_redirect')
 }
 
-export function createOAuth(dataDir, nativeFetch = fetch) {
+export function createOAuth(dataDir, nativeFetch = fetch, logger = console) {
   const db = new DatabaseSync(join(dataDir, 'oauth.sqlite'))
   db.exec(`
     CREATE TABLE IF NOT EXISTS oauth_records (
@@ -169,11 +169,23 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
   app.get(prefix + '/ha-callback', async (req, res) => {
     const { code, state } = req.query
     res.setHeader('Referrer-Policy', 'no-referrer')
+    logger.info(`WhatsApp MCP OAuth callback received: code=${typeof code === 'string' && Boolean(code)}, state_length=${typeof state === 'string' ? state.length : 0}`)
     if (typeof code !== 'string' || !code || code.length > 2048 ||
-        typeof state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(state)) return res.sendStatus(400)
+        typeof state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(state)) {
+      logger.warn('WhatsApp MCP OAuth callback rejected: missing or malformed code/state parameter')
+      return res.status(400).send('OAuth callback could not be validated. Start the connection again.')
+    }
     const grant = get('ha-login', state)
     const configNow = grant && config(grant.slug)
-    if (!configNow?.native || grant.nativeRedirect !== configNow.origin + prefix + '/ha-callback') return res.sendStatus(400)
+    if (!grant) {
+      logger.warn('WhatsApp MCP OAuth callback rejected: state is unknown or expired')
+      return res.status(400).send('OAuth callback could not be validated. Start the connection again.')
+    }
+    if (!configNow?.native || grant.nativeRedirect !== configNow.origin + prefix + '/ha-callback') {
+      logger.warn('WhatsApp MCP OAuth callback rejected: account or redirect no longer matches')
+      return res.status(400).send('OAuth callback could not be validated. Start the connection again.')
+    }
+    logger.info('WhatsApp MCP OAuth callback state validated')
     erase('ha-login', state)
     let refresh
     try {
@@ -193,8 +205,10 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
       const redirect = new URL(grant.redirect)
       redirect.searchParams.set('code', appCode)
       if (grant.state) redirect.searchParams.set('state', grant.state)
+      logger.info('WhatsApp MCP OAuth sign-in completed')
       res.redirect(303, redirect.href)
     } catch {
+      logger.error('WhatsApp MCP OAuth callback processing failed after state validation')
       if (!res.headersSent) res.status(502).send('Could not complete Home Assistant sign-in.')
     } finally {
       if (typeof refresh === 'string') {

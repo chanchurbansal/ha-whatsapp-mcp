@@ -67,7 +67,7 @@ export function openAccountStore(accountDir) {
   const db = new DatabaseSync(join(accountDir, 'data.sqlite'))
   db.exec(`
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT, lastActivity INTEGER);
-    CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT, savedName TEXT);
     CREATE TABLE IF NOT EXISTS messages (
       ingestion_seq INTEGER PRIMARY KEY AUTOINCREMENT,
       chatId TEXT NOT NULL, id TEXT NOT NULL, senderId TEXT, text TEXT,
@@ -79,6 +79,10 @@ export function openAccountStore(accountDir) {
     CREATE TABLE IF NOT EXISTS aliases (lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS aliases_by_pn ON aliases (pn);
   `)
+
+  if (!db.prepare('PRAGMA table_info(contacts)').all().some(column => column.name === 'savedName')) {
+    db.exec('ALTER TABLE contacts ADD COLUMN savedName TEXT')
+  }
 
   const messageColumns = db.prepare('PRAGMA table_info(messages)').all()
   if (!messageColumns.some(column => column.name === 'ingestion_seq')) {
@@ -126,8 +130,10 @@ export function openAccountStore(accountDir) {
       lastActivity = coalesce(max(excluded.lastActivity, chats.lastActivity), excluded.lastActivity, chats.lastActivity)
   `)
   const putContact = db.prepare(`
-    INSERT INTO contacts (id, name) VALUES (?, ?)
-    ON CONFLICT (id) DO UPDATE SET name = coalesce(excluded.name, contacts.name)
+    INSERT INTO contacts (id, name, savedName) VALUES (?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      name = coalesce(excluded.name, contacts.name),
+      savedName = coalesce(excluded.savedName, contacts.savedName)
   `)
   const putMessage = db.prepare(`
     INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt)
@@ -170,10 +176,10 @@ export function openAccountStore(accountDir) {
           CASE WHEN coalesce(aliases.pn, source.id) LIKE '%@g.us' THEN
             max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END)
           END, (
-          SELECT name FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
+          SELECT coalesce(savedName, name) FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
           ORDER BY contacts.id LIMIT 1
         ), (
-          SELECT name FROM contacts WHERE contacts.id IN (
+          SELECT coalesce(savedName, name) FROM contacts WHERE contacts.id IN (
             SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id)
           ) ORDER BY contacts.id LIMIT 1
         ), max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END),
@@ -232,8 +238,8 @@ export function openAccountStore(accountDir) {
     saveChats: items => applyBatch(db, items, ({ id, name, lastActivity }) => {
       if (isChatId(id)) putChat.run(id, name ?? null, Number.isSafeInteger(lastActivity) ? lastActivity : null)
     }),
-    saveContacts: items => applyBatch(db, items, ({ id, name }) => {
-      if (isParticipantId(id)) putContact.run(id, name ?? null)
+    saveContacts: items => applyBatch(db, items, ({ id, name, savedName }) => {
+      if (isParticipantId(id)) putContact.run(id, name ?? null, savedName ?? null)
     }),
     saveMessages: items => {
       const firstSeenAt = Date.now()
@@ -250,16 +256,19 @@ export function openAccountStore(accountDir) {
       }
     }),
     listChats: page => allowedRows('SELECT id, name FROM chats', page, false, true),
-    listContacts: page => allowedRows('SELECT id, name FROM contacts', page),
+    listContacts: page => allowedRows('SELECT id, coalesce(savedName, name) AS name FROM contacts', page),
     listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) => allowedRows(
       recentOnly ? 'SELECT id, name FROM chats' : `
-        SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
+        SELECT id, name FROM chats UNION ALL SELECT id, coalesce(savedName, name) AS name FROM contacts
         UNION ALL SELECT id, NULL FROM chat_policy
       `, page, true, true, permission),
     knownName(id) {
       const key = canonical(id)
       return db.prepare(`
-        SELECT name FROM (SELECT id, name FROM contacts UNION ALL SELECT id, name FROM chats)
+        SELECT name FROM (
+          SELECT id, coalesce(savedName, name) AS name FROM contacts
+          UNION ALL SELECT id, name FROM chats
+        )
         WHERE name IS NOT NULL AND (id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?))
         LIMIT 1
       `).get(key, key)?.name ?? null

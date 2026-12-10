@@ -55,7 +55,7 @@ export async function startServers({
     throw new Error('The standalone admin listener must use a loopback address')
   }
   const accounts = openAccounts(dataDir, adapterFactory, logger)
-  const oauth = createOAuth(dataDir, nativeFetch)
+  const oauth = createOAuth(dataDir, nativeFetch, logger)
   const pending = new Set()
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth, async () => {
     try {

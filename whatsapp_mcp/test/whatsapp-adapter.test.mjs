@@ -115,7 +115,7 @@ test('the adapter translates Baileys history events and skips view-once messages
   });
   assert.deepEqual(aliases, [{ lid: '333@lid', pn: '123@s.whatsapp.net' }]);
   assert.deepEqual(chats[0], { id: '333@lid', name: 'Conversation' });
-  assert.deepEqual(contacts, [{ id: '333@lid', name: 'Saved contact' }]);
+  assert.deepEqual(contacts, [{ id: '333@lid', name: 'WhatsApp profile', savedName: 'Saved contact' }]);
   assert.deepEqual(messages, [
     { id: 'm1', chatId: '333@lid', senderId: '333@lid', timestamp: 100_000, fromMe: false, text: '🌻' },
   ]);

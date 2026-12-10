@@ -47,16 +47,18 @@ test('late aliases combine prior rules and deduplicate previously synced message
 test('contact name wins over conflicting chat names across a phone/LID alias', (t) => {
   const store = fixture(t);
   store.saveAliases([{ lid: ALICE_LID, pn: ALICE }]);
-  store.saveContacts([{ id: ALICE, name: 'Profile Name' }]);
+  store.saveContacts([{ id: ALICE, name: 'WhatsApp profile' }]);
   store.saveChats([
     { id: ALICE_LID, name: 'Saved Contact Name' },
     { id: ALICE, name: 'Saved Contact Name' },
   ]);
+  store.saveContacts([{ id: ALICE, name: 'Updated WhatsApp profile', savedName: 'Phone Contact Name' }]);
+  store.saveContacts([{ id: ALICE, name: 'Later WhatsApp profile' }]);
 
   assert.deepEqual(
     store.listPolicyCandidates({ query: '', limit: 10, offset: 0 }, { recentOnly: true })
       .map(({ id, name }) => ({ id, name })),
-    [{ id: ALICE, name: 'Profile Name' }],
+    [{ id: ALICE, name: 'Phone Contact Name' }],
   );
 });
 

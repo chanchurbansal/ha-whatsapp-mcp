@@ -103,7 +103,7 @@ export function createWhatsAppAdapter({
     emitAliases(contacts.flatMap(({ id, lid, phoneNumber }) => [[id, phoneNumber], [id, lid]]));
     const normalized = contacts.flatMap(({ id, name, verifiedName, notify }) => {
       const contactId = jid(id);
-      return person(contactId) ? [{ id: contactId, name: name || notify || verifiedName }] : [];
+      return person(contactId) ? [{ id: contactId, name: notify || verifiedName, savedName: name }] : [];
     });
     if (normalized.length) onContacts(normalized);
   }

@@ -49,7 +49,7 @@ OAuth grants read access to permitted chats. A client that requests the optional
 
 Every account blocks chats by default. Set an individual chat to **Read only** or **Read and send** to grant access. The Chats list can filter by account default, read-only, or read-and-send permission. Group creation remains an account-level setting; participants must also have chat access. Chat permissions govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
 
-WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete.
+WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete. The app uses a saved address-book name when Baileys provides one; Baileys may omit phonebook names and provide only the contact's WhatsApp profile name, which is then used as the display fallback.
 
 | Tool | What it does |
 | --- | --- |
