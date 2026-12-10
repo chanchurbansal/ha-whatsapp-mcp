@@ -41,12 +41,7 @@
     <details>
       <summary>MCP access settings</summary>
     <form id="account-policy">
-      <label for="default-policy">Default chat access</label>
-      <select id="default-policy">
-        <option value="block">Block all</option>
-        <option value="allow">Allow all</option>
-      </select>
-      <label class="check"><input id="allow-send" type="checkbox"> Allow sending messages</label>
+      <p>Chats are blocked by default. Grant Read only or Read and send access in the Chats list.</p>
       <label class="check"><input id="allow-create-group" type="checkbox"> Allow creating groups</label>
       <div class="row">
         <button type="submit">Save settings</button>
@@ -76,6 +71,13 @@
     <div class="row browse">
       <label class="visually-hidden" for="chat-query">Search chats and contacts</label>
       <input id="chat-query" type="search" maxlength="200" placeholder="Name, emoji, or phone number">
+      <label class="visually-hidden" for="chat-permission-filter">Filter by chat permission</label>
+      <select id="chat-permission-filter" aria-label="Filter by permission">
+        <option value="all">All permissions</option>
+        <option value="default">Account default (blocked)</option>
+        <option value="read">Read only</option>
+        <option value="read_send">Read and send</option>
+      </select>
       <button id="refresh-chats" class="secondary" type="button">Refresh chats</button>
     </div>
     <h3 id="chat-list-title">Recent chats</h3>
@@ -90,11 +92,11 @@
       <div class="row">
         <input id="chat-id" required maxlength="160">
         <select id="chat-rule-policy" aria-label="Chat access rule">
-          <option value="allow">Allow</option>
-          <option value="block">Block</option>
-          <option value="">Use account default</option>
+          <option value="">Account default (blocked)</option>
+          <option value="read">Read only</option>
+          <option value="read_send">Read and send</option>
         </select>
-        <button type="submit">Save exception</button>
+        <button type="submit">Save permission</button>
       </div>
     </form>
     </details>

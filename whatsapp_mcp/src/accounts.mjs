@@ -14,12 +14,16 @@ export function openAccounts(dataDir, adapterFactory, logger) {
 
   function restore(row) {
     const dir = join(dataDir, row.slug)
+    const store = openAccountStore(dir)
+    store.migrateLegacyPermissions(Boolean(row.allowSend))
+    catalog.setBlockedDefault(row.slug)
     const account = {
-      ...row,
-      allowSend: Boolean(row.allowSend),
+      slug: row.slug,
+      name: row.name,
+      digest: row.digest,
       allowCreateGroup: Boolean(row.allowCreateGroup),
       dir,
-      store: openAccountStore(dir),
+      store,
       status: { state: 'connecting' },
     }
     accounts.set(account.slug, account)
@@ -51,8 +55,8 @@ export function openAccounts(dataDir, adapterFactory, logger) {
   }
 
   function view(account) {
-    const { slug, name, defaultPolicy, allowSend, allowCreateGroup, status } = account
-    return { slug, name, defaultPolicy, allowSend, allowCreateGroup, state: status.state,
+    const { slug, name, allowCreateGroup, status } = account
+    return { slug, name, allowCreateGroup, state: status.state,
       pairingAvailable: Boolean(status.qr), endpoint: `/mcp/whatsapp/${slug}` }
   }
 
@@ -74,7 +78,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       const slug = name.toLowerCase()
       if (accounts.has(slug)) throw new RequestError(409, 'An account already uses this endpoint')
       const { token, digest } = issueToken()
-      const row = { slug, name, digest, defaultPolicy: 'block', allowSend: false, allowCreateGroup: false }
+      const row = { slug, name, digest, allowCreateGroup: false }
       catalog.add(row)
       const account = restore(row)
       connect(account)
@@ -82,13 +86,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
     },
     update(account, input) {
       const update = { ...account }
-      if ('defaultPolicy' in input) {
-        if (!['allow', 'block'].includes(input.defaultPolicy)) {
-          throw new RequestError(400, 'defaultPolicy must be allow or block')
-        }
-        update.defaultPolicy = input.defaultPolicy
-      }
-      for (const key of ['allowSend', 'allowCreateGroup']) {
+      for (const key of ['allowCreateGroup']) {
         if (!(key in input)) continue
         if (typeof input[key] !== 'boolean') throw new RequestError(400, `${key} must be a boolean`)
         update[key] = input[key]

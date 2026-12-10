@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15
+
+- Replace account-wide allow-all and send toggles with block-by-default chat permissions: blocked by default, read-only, or read and send.
+- Add a Chats filter for account-default, read-only, and read-and-send permissions.
+- Migrate existing explicit allow rules to read-only or read-and-send based on the prior account send setting; remove legacy block rules and make all accounts default to blocked.
+
 ## 0.1.14
 
 - Add the read-only `list_incoming_messages` incremental feed across permitted chats, with per-account resumable cursors and a two-hour original-message age cap.

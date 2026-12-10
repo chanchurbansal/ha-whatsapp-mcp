@@ -47,7 +47,7 @@ curl -i --max-time 15 "$mcp_url"
 
 OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint still supports sending and group creation when enabled in the account settings.
 
-New accounts start with access blocked by default. Allow specific chats or switch to allow by default and block selected chats. Enable the account's write permissions when you want the MCP client to send messages or create groups. Chat rules govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
+Every account blocks chats by default. Set an individual chat to **Read only** or **Read and send** to grant access. The Chats list can filter by account default, read-only, or read-and-send permission. Group creation remains an account-level setting; participants must also have chat access. Chat permissions govern MCP access to the linked account and do not change WhatsApp's own blocking settings. ChatGPT's OAuth connection remains read-only.
 
 WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete.
 
@@ -59,7 +59,7 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
 | `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
-| `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Under block-by-default, explicitly allow the new group before sending to it or reading it. |
+| `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Set the new group to Read only or Read and send before reading it or sending messages. |
 
 The media formats supported by the send tool are JPEG, PNG, WebP, MP4, and 3GPP. The read tool returns text, captions, and basic media metadata from synced messages.
 

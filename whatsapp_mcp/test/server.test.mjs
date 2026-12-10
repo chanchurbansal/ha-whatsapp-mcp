@@ -233,7 +233,6 @@ test('MCP routes authenticate and isolate separate normalized accounts', { timeo
   }
 
   addHistory(app.adapter(personal));
-  await app.patch(secondary, { defaultPolicy: 'allow' });
   assert.deepEqual(toolData(await app.tool(secondary, 'list_chats')).chats, []);
   assert.deepEqual(toolData(await app.tool(secondary, 'read_messages', { chatId: ALICE })).messages, []);
 });
@@ -260,18 +259,19 @@ test('token rotation revokes the previous credential', { timeout: 15_000 }, asyn
   assert.ok(result(await app.mcp(account, 'tools/list', undefined, rotated.body.token)).tools.length);
 });
 
-test('chat rules filter all read tools and override both account defaults', { timeout: 15_000 }, async (t) => {
+test('new accounts block chats by default and per-chat permissions govern read tools', { timeout: 15_000 }, async (t) => {
   const app = await fixture(t);
   const account = await app.account('CBPersonal');
   const adapter = app.adapter(account);
   addHistory(adapter);
 
-  assert.equal(account.defaultPolicy, 'block');
+  assert.equal(account.defaultPolicy, undefined);
+  assert.equal(account.allowSend, undefined);
   assert.deepEqual(toolData(await app.tool(account, 'list_chats')).chats, []);
   assert.deepEqual(toolData(await app.tool(account, 'list_contacts')).contacts, []);
   assertToolDenied(await app.tool(account, 'read_messages', { chatId: BOB }));
 
-  await app.policy(account, ALICE, 'allow');
+  await app.policy(account, ALICE, 'read');
   assert.deepEqual(toolData(await app.tool(account, 'list_chats')).chats.map(({ id }) => id), [ALICE]);
   assert.deepEqual(toolData(await app.tool(account, 'list_contacts', { query: 'alice' })).contacts.map(({ id }) => id), [ALICE]);
   const messages = toolData(await app.tool(account, 'read_messages', { chatId: ALICE, query: 'Weekend' })).messages;
@@ -281,23 +281,23 @@ test('chat rules filter all read tools and override both account defaults', { ti
   assert.deepEqual(firstPage.map(({ id }) => id), ['a-02']);
   assert.deepEqual(nextPage.map(({ id }) => id), ['a-01']);
 
-  await app.patch(account, { defaultPolicy: 'allow' });
-  await app.policy(account, ALICE, 'block');
   adapter.events.onAliases([{ lid: ALICE_LID, pn: ALICE }]);
+  assert.equal(toolData(await app.tool(account, 'read_messages', { chatId: ALICE_LID })).messages.length, 2);
+  await app.policy(account, ALICE, null);
   assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE }));
   assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE_LID }));
   assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE.toUpperCase() }));
   assert.ok(!toolData(await app.tool(account, 'list_contacts')).contacts.some(({ id }) => id === ALICE));
 
-  await app.policy(account, ALICE, null);
+  await app.policy(account, ALICE, 'read');
   assert.equal(toolData(await app.tool(account, 'read_messages', { chatId: ALICE })).messages.length, 2);
 });
 
 test('list_incoming_messages drains multiple permitted chats in ingestion order and filters old bodies', { timeout: 15_000 }, async (t) => {
   const app = await fixture(t);
   const account = await app.account('Feed');
-  await app.policy(account, ALICE, 'allow');
-  await app.policy(account, BOB, 'allow');
+  await app.policy(account, ALICE, 'read');
+  await app.policy(account, BOB, 'read_send');
   const now = Date.now();
   const since = new Date(now - 5_000).toISOString();
   app.adapter(account).events.onMessages([
@@ -331,7 +331,7 @@ test('list_incoming_messages drains multiple permitted chats in ingestion order 
 test('empty feed cursor resumes at new arrivals and survives an app restart', { timeout: 15_000 }, async (t) => {
   const app = await fixture(t);
   const account = await app.account('Resume');
-  await app.patch(account, { defaultPolicy: 'allow' });
+  await app.policy(account, ALICE, 'read');
   const since = new Date(Date.now() - 1_000).toISOString();
   const empty = toolData(await app.tool(account, 'list_incoming_messages', { since }));
   assert.deepEqual(empty.messages, []);
@@ -348,7 +348,9 @@ test('empty feed cursor resumes at new arrivals and survives an app restart', { 
 test('messages arriving between pages remain visible after the saved checkpoint', { timeout: 15_000 }, async (t) => {
   const app = await fixture(t);
   const account = await app.account('Arrivals');
-  await app.patch(account, { defaultPolicy: 'allow' });
+  await app.policy(account, ALICE, 'read');
+  await app.policy(account, BOB, 'read');
+  await app.policy(account, FAMILY, 'read');
   const since = new Date(Date.now() - 1_000).toISOString();
   const adapter = app.adapter(account);
   adapter.events.onMessages([
@@ -368,7 +370,8 @@ test('messages arriving between pages remain visible after the saved checkpoint'
 test('incoming feed rechecks chat policy on every cursor page and rejects crossed cursors', { timeout: 15_000 }, async (t) => {
   const app = await fixture(t);
   const account = await app.account('Revocation');
-  await app.patch(account, { defaultPolicy: 'allow' });
+  await app.policy(account, ALICE, 'read');
+  await app.policy(account, BOB, 'read');
   app.adapter(account).events.onMessages([
     { id: 'allowed-first', chatId: ALICE, text: 'first', timestamp: Date.now() },
     { id: 'will-be-revoked', chatId: BOB, text: 'private', timestamp: Date.now() },
@@ -376,7 +379,7 @@ test('incoming feed rechecks chat policy on every cursor page and rejects crosse
   const since = new Date(Date.now() - 1_000).toISOString();
   const first = toolData(await app.tool(account, 'list_incoming_messages', { since, limit: 1 }));
   assert.equal(first.has_more, true);
-  await app.policy(account, BOB, 'block');
+  await app.policy(account, BOB, null);
   const next = toolData(await app.tool(account, 'list_incoming_messages', { cursor: first.next_cursor }));
   assert.deepEqual(next.messages, []);
   assert.equal(next.has_more, false);
@@ -392,14 +395,15 @@ test('send and group tools require permission and enforce chat policy', { timeou
   const account = await app.account('CBPersonal');
   const adapter = app.adapter(account);
   addHistory(adapter);
-  await app.policy(account, ALICE, 'allow');
+  await app.policy(account, ALICE, 'read');
 
   assertToolDenied(await app.tool(account, 'send_message', { chatId: ALICE, text: 'Hello' }));
   assertToolDenied(await app.tool(account, 'create_group', { subject: 'Friends', participantIds: [ALICE] }));
-  await app.patch(account, { allowSend: true, allowCreateGroup: true });
+  await app.patch(account, { allowCreateGroup: true });
   assertToolDenied(await app.tool(account, 'send_message', { chatId: BOB, text: 'No delivery' }));
   assertToolDenied(await app.tool(account, 'create_group', { subject: 'Friends', participantIds: [ALICE, BOB] }));
   assert.deepEqual(adapter.calls, []);
+  await app.policy(account, ALICE, 'read_send');
 
   assert.equal(toolData(await app.tool(account, 'send_message', { chatId: ALICE, text: 'Hello 👋🏽' })).id, 'sent-message');
   assert.equal(adapter.calls[0].tool, 'send_message');
@@ -441,8 +445,7 @@ test('MCP token, permissions and synced history survive a restart', { timeout: 1
   const app = await fixture(t);
   const account = await app.account('CBPersonal');
   addHistory(app.adapter(account));
-  await app.policy(account, ALICE, 'allow');
-  await app.patch(account, { allowSend: true });
+  await app.policy(account, ALICE, 'read_send');
 
   await app.restart();
 
@@ -463,8 +466,8 @@ test('chat search sorts by recent activity and profile details respect member ac
     { id: 'older', chatId: FAMILY, timestamp: historyTimestamp, text: 'A group message' },
     { id: 'newer', chatId: ALICE_LID, timestamp: historyTimestamp + 60_000, text: 'Hello' },
   ]);
-  await app.policy(account, ALICE, 'allow');
-  await app.policy(account, FAMILY, 'allow');
+  await app.policy(account, ALICE, 'read');
+  await app.policy(account, FAMILY, 'read');
   const chats = toolData(await app.tool(account, 'list_chats')).chats;
   assert.deepEqual(chats.map(({ id }) => id), [ALICE, FAMILY]);
   assert.equal(chats[0].name, 'Élodie ☀️');
@@ -503,6 +506,14 @@ test('admin chat browsing returns five recent chats and searches contact-only ma
   assert.equal(search.hasMore, true);
   assert.ok(moreSearch.chats.some(chat => chat.id === ALICE));
   assert.equal(moreSearch.hasMore, false);
+
+  await app.policy(account, ALICE, 'read_send');
+  const overridden = (await app.admin(path + '?permission=read_send')).body;
+  assert.deepEqual(overridden.chats.map(({ id }) => id), [ALICE]);
+  const defaults = (await app.admin(path + '?permission=default')).body;
+  assert.equal(defaults.chats.some(({ id }) => id === ALICE), false);
+  assert.equal(defaults.hasMore, true);
+  assert.equal((await app.admin(path + '?permission=write')).status, 400);
 });
 
 test('the webhook delegates login to Home Assistant and exposes only WhatsApp-scoped tokens', async (t) => {

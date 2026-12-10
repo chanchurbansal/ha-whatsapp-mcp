@@ -39,11 +39,14 @@ export function openCatalog(dataDir) {
     read: () => db.prepare('SELECT * FROM accounts ORDER BY slug').all(),
     add: ({ slug, name, digest }) =>
       db.prepare('INSERT INTO accounts (slug, name, digest) VALUES (?, ?, ?)').run(slug, name, digest),
-    save: ({ slug, defaultPolicy, allowSend, allowCreateGroup, digest }) =>
+    setBlockedDefault: slug => db.prepare(
+      "UPDATE accounts SET defaultPolicy = 'block', allowSend = 0 WHERE slug = ?",
+    ).run(slug),
+    save: ({ slug, allowCreateGroup, digest }) =>
       db.prepare(`
-        UPDATE accounts SET defaultPolicy = ?, allowSend = ?, allowCreateGroup = ?, digest = ?
+        UPDATE accounts SET allowCreateGroup = ?, digest = ?
         WHERE slug = ?
-      `).run(defaultPolicy, Number(allowSend), Number(allowCreateGroup), digest, slug),
+      `).run(Number(allowCreateGroup), digest, slug),
     close: () => db.close(),
   }
 }
@@ -141,10 +144,10 @@ export function openAccountStore(accountDir) {
   `)
   const canonical = id => db.prepare('SELECT pn FROM aliases WHERE lid = ?').get(id)?.pn ?? id
 
-  // A block on either address wins. Before a mapping arrives, either address can have a rule.
+  // A stricter read-only rule on either address wins until an alias is resolved.
   const policyById = db.prepare(`
     SELECT policy FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
-    ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1
+    ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1
   `)
   const getPolicy = id => {
     const key = canonical(id)
@@ -159,7 +162,7 @@ export function openAccountStore(accountDir) {
     DELETE FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
   `)
 
-  function allowedRows(source, { query, limit, offset }, defaultPolicy, administrative = false, recent = false) {
+  function allowedRows(source, { query, limit, offset }, administrative = false, recent = false, permission = 'all') {
     // Filter before pagination, so neither the results nor page boundaries reveal blocked rows.
     const sql = `
       WITH canonical_rows AS (
@@ -191,25 +194,34 @@ export function openAccountStore(accountDir) {
           WHERE chat_policy.id = canonical_rows.id OR chat_policy.id IN (
             SELECT lid FROM aliases WHERE pn = canonical_rows.id
           )
-          ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1
+          ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1
         ) AS policy FROM canonical_rows
       )
       SELECT id, name${recent ? ', lastActivity' : ''}${administrative ? ', policy' : ''} FROM results
       WHERE (instr(search_key(id), search_key(?)) > 0 OR instr(search_key(name), search_key(?)) > 0
         OR (? <> '' AND id LIKE '%@s.whatsapp.net' AND instr(id, ?) > 0))
-      ${administrative ? '' : "AND coalesce(policy, ?) = 'allow'"}
+      ${administrative
+    ? "AND (? = 'all' OR (? = 'default' AND policy IS NULL) OR policy = ?)"
+    : "AND coalesce(policy, 'block') IN ('read', 'read_send')"}
       ORDER BY lastActivity DESC, search_key(coalesce(name, id)), id LIMIT ? OFFSET ?
     `
     const term = query.trim()
     const digits = /^\+?[0-9 ()-]+$/.test(term) ? term.replace(/[^0-9]/g, '') : ''
     const filters = [term, term, digits, digits]
-    const args = administrative ? [...filters, limit, offset] : [...filters, defaultPolicy, limit, offset]
+    const args = administrative
+      ? [...filters, permission, permission, permission, limit, offset]
+      : [...filters, limit, offset]
     return db.prepare(sql).all(...args)
   }
 
   return {
     canonical,
     getPolicy,
+    migrateLegacyPermissions(legacyAllowSend) {
+      db.prepare('UPDATE chat_policy SET policy = ? WHERE policy = \'allow\'')
+        .run(legacyAllowSend ? 'read_send' : 'read')
+      db.prepare("DELETE FROM chat_policy WHERE policy = 'block'").run()
+    },
     setPolicy(id, rule) {
       const key = canonical(id)
       applyBatch(db, [rule], value => {
@@ -237,13 +249,13 @@ export function openAccountStore(accountDir) {
         putAlias.run(lid, pn)
       }
     }),
-    listChats: (page, defaultPolicy) => allowedRows('SELECT id, name FROM chats', page, defaultPolicy, false, true),
-    listContacts: (page, defaultPolicy) => allowedRows('SELECT id, name FROM contacts', page, defaultPolicy),
-    listPolicyCandidates: (page, { recentOnly = false } = {}) => allowedRows(
+    listChats: page => allowedRows('SELECT id, name FROM chats', page, false, true),
+    listContacts: page => allowedRows('SELECT id, name FROM contacts', page),
+    listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) => allowedRows(
       recentOnly ? 'SELECT id, name FROM chats' : `
         SELECT id, name FROM chats UNION ALL SELECT id, name FROM contacts
         UNION ALL SELECT id, NULL FROM chat_policy
-      `, page, null, true, true),
+      `, page, true, true, permission),
     knownName(id) {
       const key = canonical(id)
       return db.prepare(`
@@ -287,7 +299,7 @@ export function openAccountStore(accountDir) {
         || !Number.isSafeInteger(value.since) || value.since < 0) throw new Error('Invalid cursor')
       return value
     },
-    listIncomingMessages({ position, since, limit, now, defaultPolicy }) {
+    listIncomingMessages({ position, since, limit, now }) {
       const ageCutoff = now - 2 * 60 * 60 * 1000
       const eligible = db.prepare(`
         WITH canonical AS (
@@ -297,7 +309,7 @@ export function openAccountStore(accountDir) {
             (SELECT policy FROM chat_policy
               WHERE chat_policy.id = coalesce(aliases.pn, messages.chatId)
                 OR chat_policy.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, messages.chatId))
-              ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1) AS policy,
+              ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1) AS policy,
             row_number() OVER (
               PARTITION BY coalesce(aliases.pn, messages.chatId), messages.id
               ORDER BY messages.ingestion_seq
@@ -307,9 +319,9 @@ export function openAccountStore(accountDir) {
         )
         SELECT ingestion_seq, chatId, id, senderId, timestamp, fromMe, mediaType, firstSeenAt
         FROM canonical
-        WHERE duplicate_rank = 1 AND coalesce(policy, ?) = 'allow' AND ingestion_seq > ?
+        WHERE duplicate_rank = 1 AND coalesce(policy, 'block') IN ('read', 'read_send') AND ingestion_seq > ?
         ORDER BY ingestion_seq ASC LIMIT ?
-      `).all(since, ageCutoff, defaultPolicy, position, limit + 1)
+      `).all(since, ageCutoff, position, limit + 1)
       const hasMore = eligible.length > limit
       const rows = eligible.slice(0, limit).map(row => {
         const message = db.prepare('SELECT text FROM messages WHERE ingestion_seq = ?').get(row.ingestion_seq)

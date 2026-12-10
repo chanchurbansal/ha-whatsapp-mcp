@@ -3,6 +3,7 @@ import { configuredHomeAssistantOrigin, httpsOrigin } from './ha-origin.js'
 const el = id => document.getElementById(id)
 const selection = el('accounts')
 const chatSearch = el('chat-query')
+const permissionFilter = el('chat-permission-filter')
 let active
 let nextOffset = 0
 let searchTimer
@@ -50,8 +51,6 @@ function activate(account, updateSettings) {
   el('pairing').hidden = !account.pairingAvailable
   if (account.pairingAvailable && (changed || pairingChanged)) updateQr()
   if (changed || updateSettings) {
-    el('default-policy').value = account.defaultPolicy
-    el('allow-send').checked = account.allowSend
     el('allow-create-group').checked = account.allowCreateGroup
   }
   if (changed) {
@@ -60,6 +59,7 @@ function activate(account, updateSettings) {
     el('chat-details').replaceChildren()
     el('chat-id').value = ''
     chatSearch.value = ''
+    permissionFilter.value = 'all'
   }
   if (changed || connected) loadChats().catch(showError)
 }
@@ -123,7 +123,7 @@ function chatRow(chat) {
   const edit = document.createElement('button')
   edit.type = 'button'
   edit.className = 'secondary'
-  edit.textContent = { allow: 'Allowed', block: 'Blocked' }[chat.policy] ?? 'Account default'
+  edit.textContent = { read: 'Read only', read_send: 'Read & send' }[chat.policy] ?? 'Account default · blocked'
   edit.setAttribute('aria-label', `Edit access for ${chat.name ?? chat.id}`)
   edit.addEventListener('click', () => {
     el('chat-rule-panel').open = true
@@ -140,10 +140,11 @@ async function loadChats({ append = false } = {}) {
   clearTimeout(searchTimer)
   const request = ++chatsRequest
   const query = chatSearch.value.trim()
+  const permission = permissionFilter.value
   const list = el('chats')
   const status = el('chat-list-status')
   const more = el('load-more')
-  el('chat-list-title').textContent = query ? 'Search results' : 'Recent chats'
+  el('chat-list-title').textContent = query ? 'Search results' : permission === 'all' ? 'Recent chats' : 'Chats by permission'
   if (!append) {
     nextOffset = 0
     list.replaceChildren()
@@ -153,7 +154,7 @@ async function loadChats({ append = false } = {}) {
   status.hidden = true
   more.disabled = true
   try {
-    const params = new URLSearchParams({ query, offset: String(nextOffset) })
+    const params = new URLSearchParams({ query, offset: String(nextOffset), permission })
     const { chats, hasMore } = await api(`/${active.slug}/chats?${params}`)
     if (request !== chatsRequest) return
     list.append(...chats.map(chatRow))
@@ -230,8 +231,6 @@ submit('add-account', async () => {
 submit('account-policy', async () => {
   const slug = active.slug
   const updated = await api(`/${slug}`, 'PATCH', {
-    defaultPolicy: el('default-policy').value,
-    allowSend: el('allow-send').checked,
     allowCreateGroup: el('allow-create-group').checked,
   })
   if (active.slug === slug) activate(updated, true)
@@ -243,7 +242,7 @@ submit('chat-rule', async () => {
     chatId: el('chat-id').value.trim(),
     policy: el('chat-rule-policy').value || null,
   })
-  el('notice').textContent = 'Chat exception saved'
+  el('notice').textContent = 'Chat permission saved'
   await loadChats()
 })
 
@@ -312,6 +311,7 @@ chatSearch.addEventListener('input', () => {
   el('load-more').disabled = true
   searchTimer = setTimeout(() => loadChats(), 180)
 })
+permissionFilter.addEventListener('change', () => loadChats().catch(showError))
 el('refresh-chats').addEventListener('click', () => loadChats())
 el('load-more').addEventListener('click', () => loadChats({ append: true }))
 

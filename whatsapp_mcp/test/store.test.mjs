@@ -24,8 +24,8 @@ function fixture(t) {
 
 test('late aliases combine prior rules and deduplicate previously synced messages', (t) => {
   const store = fixture(t);
-  store.setPolicy(ALICE_LID, 'block');
-  store.setPolicy(ALICE, 'allow');
+  store.setPolicy(ALICE_LID, 'read');
+  store.setPolicy(ALICE, 'read_send');
   store.saveMessages([
     { id: 'first', chatId: ALICE, text: 'First', timestamp: 1000 },
     { id: 'first', chatId: ALICE_LID, text: 'First', timestamp: 1000 },
@@ -34,14 +34,13 @@ test('late aliases combine prior rules and deduplicate previously synced message
 
   store.saveAliases([{ lid: ALICE_LID, pn: ALICE }]);
 
-  assert.equal(store.getPolicy(ALICE), 'block');
-  assert.equal(store.getPolicy(ALICE_LID), 'block');
-  assert.deepEqual(store.listChats({ query: '', limit: 10, offset: 0 }, 'allow'), []);
+  assert.equal(store.getPolicy(ALICE), 'read');
+  assert.equal(store.getPolicy(ALICE_LID), 'read');
 
-  store.setPolicy(ALICE, 'allow');
-  assert.equal(store.getPolicy(ALICE_LID), 'allow');
+  store.setPolicy(ALICE, 'read_send');
+  assert.equal(store.getPolicy(ALICE_LID), 'read_send');
   const page = { query: '', limit: 10, offset: 0 };
-  assert.deepEqual(store.listChats(page, 'block').map(({ id }) => id), [ALICE]);
+  assert.deepEqual(store.listChats(page).map(({ id }) => id), [ALICE]);
   assert.deepEqual(store.readMessages(ALICE_LID, page).map(({ id }) => id), ['second', 'first']);
 });
 
@@ -61,19 +60,21 @@ test('contact name wins over conflicting chat names across a phone/LID alias', (
   );
 });
 
-test('chat filters run before pagination for either account default', (t) => {
+test('chat permission filters run before pagination and treat no override as blocked', (t) => {
   const store = fixture(t);
   store.saveChats([
     { id: ALICE, name: 'Alice' },
     { id: BOB, name: 'Bob' },
     { id: FAMILY, name: 'Family' },
   ]);
-  store.setPolicy(ALICE, 'block');
-  store.setPolicy(BOB, 'allow');
+  store.setPolicy(ALICE, 'read');
+  store.setPolicy(BOB, 'read_send');
 
-  assert.deepEqual(store.listChats({ query: '', limit: 1, offset: 0 }, 'allow').map(({ id }) => id), [BOB]);
-  assert.deepEqual(store.listChats({ query: '', limit: 1, offset: 1 }, 'allow').map(({ id }) => id), [FAMILY]);
-  assert.deepEqual(store.listChats({ query: '', limit: 1, offset: 1 }, 'block'), []);
+  assert.deepEqual(store.listChats({ query: '', limit: 1, offset: 0 }).map(({ id }) => id), [ALICE]);
+  assert.deepEqual(store.listChats({ query: '', limit: 1, offset: 1 }).map(({ id }) => id), [BOB]);
+  assert.deepEqual(store.listPolicyCandidates({ query: '', limit: 10, offset: 0 }, {
+    permission: 'default',
+  }).map(({ id }) => id), [FAMILY]);
 });
 
 test('message feed migration preserves history without backfilling it into the new feed', (t) => {
@@ -85,6 +86,8 @@ test('message feed migration preserves history without backfilling it into the n
       timestamp INTEGER NOT NULL, fromMe INTEGER NOT NULL, mediaType TEXT,
       PRIMARY KEY (chatId, id)
     );
+    CREATE TABLE chat_policy (id TEXT PRIMARY KEY, policy TEXT NOT NULL);
+    INSERT INTO chat_policy VALUES ('${ALICE}', 'allow');
     INSERT INTO messages VALUES ('${ALICE}', 'old-row', NULL, 'legacy body', ${Date.now()}, 0, NULL);
   `);
   legacy.close();
@@ -94,11 +97,12 @@ test('message feed migration preserves history without backfilling it into the n
     rmSync(directory, { recursive: true, force: true });
   });
 
-  store.setPolicy(ALICE, 'allow');
+  store.migrateLegacyPermissions(true);
+  assert.equal(store.getPolicy(ALICE), 'read_send');
   assert.deepEqual(store.readMessages(ALICE, { query: '', limit: 10, offset: 0 }).map(({ id }) => id), ['old-row']);
   const now = Date.now();
   store.saveMessages([{ id: 'new-row', chatId: ALICE, text: 'new body', timestamp: now }]);
-  const page = store.listIncomingMessages({ position: 0, since: 1, limit: 10, now, defaultPolicy: 'block' });
+  const page = store.listIncomingMessages({ position: 0, since: 1, limit: 10, now });
   assert.deepEqual(page.messages.map(({ message_id }) => message_id), ['new-row']);
   assert.equal(page.messages[0].text, 'new body');
 });
@@ -107,8 +111,8 @@ test('incoming feed pages by first persistence, checks permissions, and signs du
   const store = fixture(t);
   const now = Date.now();
   const since = now - 10_000;
-  store.setPolicy(ALICE, 'allow');
-  store.setPolicy(BOB, 'allow');
+  store.setPolicy(ALICE, 'read');
+  store.setPolicy(BOB, 'read_send');
   store.saveMessages([
     { id: 'a-new', chatId: ALICE, text: 'first persisted', timestamp: now - 10_000 },
     { id: 'b-out', chatId: BOB, text: 'outgoing', timestamp: now - 20_000, fromMe: true },
@@ -117,17 +121,17 @@ test('incoming feed pages by first persistence, checks permissions, and signs du
     { id: 'blocked', chatId: FAMILY, text: 'blocked', timestamp: now - 1000 },
   ]);
 
-  const first = store.listIncomingMessages({ position: 0, since, limit: 2, now: now + 1, defaultPolicy: 'block' });
+  const first = store.listIncomingMessages({ position: 0, since, limit: 2, now: now + 1 });
   assert.deepEqual(first.messages.map(({ message_id }) => message_id), ['a-new', 'b-out']);
   assert.equal(first.messages[1].from_me, true);
   assert.equal(first.hasMore, true);
   const cursor = store.encodeMessageCursor(first.position, since);
   assert.deepEqual(store.decodeMessageCursor(cursor), { v: 1, position: first.position, since });
 
-  store.setPolicy(BOB, 'block');
+  store.setPolicy(BOB, null);
   store.saveMessages([{ id: 'a-between', chatId: ALICE, text: 'arrived between pages', timestamp: now - 5000 }]);
   const second = store.listIncomingMessages({
-    ...store.decodeMessageCursor(cursor), limit: 10, now: now + 1, defaultPolicy: 'block',
+    ...store.decodeMessageCursor(cursor), limit: 10, now: now + 1,
   });
   assert.deepEqual(second.messages.map(({ message_id }) => message_id), ['a-late', 'a-between']);
   assert.deepEqual(second.messages.map(({ text }) => text), ['late sync', 'arrived between pages']);
@@ -137,13 +141,13 @@ test('incoming feed pages by first persistence, checks permissions, and signs du
 
   const empty = store.listIncomingMessages({
     ...store.decodeMessageCursor(store.encodeMessageCursor(second.position, since)),
-    limit: 10, now: now + 1, defaultPolicy: 'block',
+    limit: 10, now: now + 1,
   });
   assert.deepEqual(empty.messages, []);
   const emptyCursor = store.encodeMessageCursor(empty.position, since);
   store.saveMessages([{ id: 'after-empty', chatId: ALICE, text: 'new after empty', timestamp: now }]);
   const resumed = store.listIncomingMessages({
-    ...store.decodeMessageCursor(emptyCursor), limit: 10, now: now + 1, defaultPolicy: 'block',
+    ...store.decodeMessageCursor(emptyCursor), limit: 10, now: now + 1,
   });
   assert.deepEqual(resumed.messages.map(({ message_id }) => message_id), ['after-empty']);
 

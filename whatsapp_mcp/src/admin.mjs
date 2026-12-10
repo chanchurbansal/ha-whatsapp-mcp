@@ -74,7 +74,13 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     }
     if (operation === 'chats' && method === 'GET') {
       const page = searchPage(searchParams)
-      const matches = account.store.listPolicyCandidates(page, { recentOnly: !page.query })
+      const permission = searchParams.get('permission') ?? 'all'
+      if (!['all', 'default', 'read', 'read_send'].includes(permission)) {
+        throw new RequestError(400, 'Permission must be all, default, read, or read_send')
+      }
+      const matches = account.store.listPolicyCandidates(page, {
+        recentOnly: !page.query && permission === 'all', permission,
+      })
       return json(res, 200, { chats: matches.slice(0, 5), hasMore: matches.length > 5 })
     }
     if (operation === 'chat-details' && method === 'GET') {
@@ -84,8 +90,8 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     }
     if (operation === 'chats' && method === 'PUT') {
       const { chatId, policy } = objectBody(await readJson(req, 4096))
-      if (!isChatId(chatId) || ![null, 'allow', 'block'].includes(policy)) {
-        throw new RequestError(400, 'Provide a valid chat ID and policy (allow, block, or null)')
+      if (!isChatId(chatId) || ![null, 'read', 'read_send'].includes(policy)) {
+        throw new RequestError(400, 'Provide a valid chat ID and permission (read, read_send, or null)')
       }
       account.store.setPolicy(chatId, policy)
       return json(res, 200, { chatId: account.store.canonical(chatId), policy })
