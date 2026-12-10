@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Preserve the actual whatsapp-web.js startup exception and stack in app logs, and report the selected Chromium executable to diagnose QR startup failures.
+- Normalize CommonJS and ESM package exports when loading whatsapp-web.js.
+
 ## 1.0.1
 
 - Automatically request a new pairing QR when WhatsApp logs out a linked session; add a Reconnect and show QR action for disconnected accounts.

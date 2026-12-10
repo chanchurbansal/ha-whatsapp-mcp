@@ -3,6 +3,11 @@ import { join } from 'node:path';
 
 const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt']);
 
+function errorDetails(error) {
+  const details = error instanceof Error ? error.stack || `${error.name}: ${error.message}` : String(error);
+  return details.slice(0, 6000);
+}
+
 function serialized(value) {
   if (typeof value === 'string') return value;
   return value?._serialized ?? value?.id?._serialized ?? '';
@@ -192,9 +197,20 @@ export function createWhatsAppAdapter({
   async function connect(current) {
     onStatus({ state: 'connecting' });
     try {
-      library ??= await loadLibrary();
+      if (!library) {
+        const loaded = await loadLibrary();
+        library = {
+          ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}),
+          ...loaded,
+        };
+      }
+      const missingExports = ['Client', 'LocalAuth', 'MessageMedia'].filter(name => !library[name]);
+      if (missingExports.length) {
+        throw new Error(`whatsapp-web.js is missing expected exports: ${missingExports.join(', ')}`);
+      }
       await mkdir(sessionDir, { recursive: true, mode: 0o700 });
       if (current !== generation) return;
+      logger.info(`Starting WhatsApp Web with Chromium at ${process.env.PUPPETEER_EXECUTABLE_PATH || 'Puppeteer default path'}`);
       const active = new library.Client({
         authStrategy: new library.LocalAuth({
           clientId: 'whatsapp',
@@ -260,11 +276,11 @@ export function createWhatsAppAdapter({
       });
 
       await active.initialize();
-    } catch {
+    } catch (error) {
       if (current === generation) {
         client = undefined;
         online = false;
-        logger.error('WhatsApp Web browser startup failed; check Chromium installation and app logs');
+        logger.error(`WhatsApp Web startup failed: ${errorDetails(error)}`);
         onStatus({ state: 'failed' });
         scheduleReconnect(current, 'initialization failed');
       }
