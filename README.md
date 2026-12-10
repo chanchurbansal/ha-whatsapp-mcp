@@ -1,6 +1,6 @@
 # WhatsApp MCP for Home Assistant
 
-This Home Assistant App links WhatsApp accounts and exposes each account to MCP clients over its own Streamable HTTP endpoint. Version 1.0 uses whatsapp-web.js to run WhatsApp Web in a headless Chromium browser. It is an unofficial linked-device client; message history and contact details depend on what WhatsApp Web provides to the linked device. WhatsApp can change its web client at any time.
+This Home Assistant App links WhatsApp accounts and exposes each account to MCP clients over its own Streamable HTTP endpoint. It uses whatsapp-web.js to run WhatsApp Web in a headless Chromium browser. This is an unofficial linked-device client; message history and contact details depend on what WhatsApp Web provides to the linked device. WhatsApp can change its web client at any time.
 
 ## Install on Home Assistant OS
 
@@ -18,7 +18,7 @@ After updating from version 0.x, each account needs to be paired again once beca
 
 The account panel also has a **Delete account** action. After confirmation, it removes the WhatsApp browser session, chat and message data, permissions, MCP token, and OAuth grants for that account. This cannot be undone.
 
-Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
+Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. For clients outside the app network, configure the optional MCP port mapping and use HTTPS through a trusted reverse proxy or a private encrypted network. The Home Assistant web UI is served through ingress separately from MCP.
 
 In **Chats**, the five most recent chats appear first and update automatically every five seconds while the page is open. Search by name, emoji in the name, or phone number to see matches instead. Select **Load more** to reveal more entries. Select a chat to see a contact’s **About** or a group’s description and members. Use the three-way control beside each chat to set Blocked, Read only, or Read and send. If a permission filter is selected, a chat switched out of that filter remains visible for five seconds.
 
@@ -31,7 +31,7 @@ For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the accoun
 
 For ChatGPT on Home Assistant OS, use the **WhatsApp MCP Bridge** in this repository. Home Assistant serves the webhook over its existing Internet URL and handles administrator sign-in. The bridge forwards only the configured WhatsApp account paths to the app. The client receives a WhatsApp-scoped OAuth token.
 
-1. Install or update WhatsApp MCP to **1.0.0** or later. Keep port 8098 unpublished on the host. Uninstalling the app removes its stored WhatsApp sessions and settings.
+1. Install or update WhatsApp MCP to the latest available release. Keep port 8098 unpublished on the host unless you deliberately need an external MCP connection. Uninstalling the app removes its stored WhatsApp sessions and settings.
 2. Start the app. It installs or updates the WhatsApp MCP Bridge integration, creates its Home Assistant entry, and keeps the registered account webhooks in sync as accounts are added. On the first install or bridge update, Home Assistant shows a restart notification. Restart Home Assistant once so Core can load the integration. The app then completes bridge setup automatically. No custom component copy or YAML edit is needed.
 3. In **WhatsApp MCP → Connect ChatGPT**, confirm the prefilled HTTPS Internet URL and choose **Enable OAuth**. If you previously used a secret link or approval code, enable OAuth and update the URL in ChatGPT.
 4. Use the displayed `https://<your-ha-host>/api/webhook/whatsapp_mcp_<account>` URL in ChatGPT. Select **OAuth** with dynamic client registration and complete the Home Assistant sign-in. Refresh or scan the tools. [ChatGPT connector setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
@@ -46,6 +46,8 @@ curl -i --max-time 15 "$mcp_url"
 - **401 with a `WWW-Authenticate: Bearer` challenge containing `resource_metadata`** means the request reached the OAuth-enabled MCP endpoint. Open that metadata URL and the authorization server's discovery URL at `https://<your-ha-host>/.well-known/oauth-authorization-server/oauth/whatsapp`. Both should return JSON. The protected resource's `resource` must exactly match the URL entered in ChatGPT.
 - **200 with an empty body** can mean Home Assistant received an unregistered webhook. Check the app logs for a successful bridge config entry and account webhook registration, then confirm Home Assistant was restarted after the bridge was first installed or updated.
 - **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
+
+For an admin or MCP operation failure, keep the displayed request reference and search the WhatsApp MCP app logs for that ID. Structured log entries include the operation, account, retry classification, and dependency error details, while excluding message bodies and credentials.
 
 OAuth grants read access to permitted chats. A client that requests the optional `whatsapp:send` scope also receives `send_message`; that tool is available only for chats set to **Read and send**. If an existing ChatGPT connection lacks the send tool, reconnect it so it can request the additional scope. Before every send, the assistant must ask for explicit approval of the exact recipient and message contents. The tool is marked as a destructive action so compatible MCP clients can request confirmation. OAuth does not expose group creation. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint supports sending and group creation when enabled in the account settings.
 
@@ -95,7 +97,7 @@ Requires Node.js 24 or later, npm, and a local Chromium installation for running
 
 ```sh
 cd whatsapp_mcp
-npm install
+npm ci
 npm test
 DATA_DIR=./data npm start
 ```

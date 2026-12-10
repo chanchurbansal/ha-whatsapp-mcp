@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.9
+
+- Refresh the setup and troubleshooting guidance, including how to find a failure by its request reference.
+- Use the npm lockfile for repeatable app image and local development dependency installs.
+
 ## 1.0.8
 
 - Fix an admin chat-list SQL error when searching or filtering chats instead of viewing the unfiltered recent list.
