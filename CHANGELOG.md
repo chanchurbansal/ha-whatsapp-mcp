@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Show the active account name and endpoint in the account and chat sections, and include the account slug in the selector.
+- Clear a previously stored saved contact name when WhatsApp explicitly reports that no saved name remains; preserve it when an update omits those fields.
+
 ## 1.0.2
 
 - Preserve the actual whatsapp-web.js startup exception and stack in app logs, and report the selected Chromium executable to diagnose QR startup failures.

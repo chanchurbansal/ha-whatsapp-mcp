@@ -47,6 +47,9 @@ function activate(account, updateSettings) {
     if (account) loadOAuth(account.slug).catch(showError)
   }
   if (!account) return
+  el('account-context').textContent = `Showing ${account.name} · ${account.endpoint}`
+  el('account-title').textContent = `Account settings · ${account.name}`
+  el('chats-title').textContent = `Chats · ${account.name}`
   el('endpoint').textContent = account.endpoint
   el('state').textContent = account.state.replaceAll('_', ' ')
   el('reconnect').hidden = account.state === 'connected' || account.pairingAvailable
@@ -78,7 +81,7 @@ async function refresh(selected = selection.value) {
   const { accounts } = await api('')
   if (request !== accountsRequest) return
   const account = accounts.find(item => item.slug === selected) ?? accounts[0]
-  selection.replaceChildren(...accounts.map(item => new Option(item.name, item.slug)))
+  selection.replaceChildren(...accounts.map(item => new Option(`${item.name} (${item.slug})`, item.slug)))
   if (account) selection.value = account.slug
   activate(account, false)
 }

@@ -40,7 +40,8 @@ function toContact(contact) {
   if (!isPerson(id)) return null;
   const name = contact.pushname || contact.verifiedName || null;
   const savedName = contact.name || contact.shortName || null;
-  return { id, name, savedName };
+  const hasSavedName = contact.name !== undefined || contact.shortName !== undefined;
+  return { id, name, ...(hasSavedName ? { savedName } : {}) };
 }
 
 function toChat(chat, fallbackName) {

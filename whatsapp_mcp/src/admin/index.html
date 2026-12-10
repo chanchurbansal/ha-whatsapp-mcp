@@ -27,9 +27,10 @@
   </section>
 
   <section id="account" hidden>
-    <h2>Account settings</h2>
+    <h2 id="account-title">Account settings</h2>
     <label for="accounts">Account</label>
     <select id="accounts"></select>
+    <p id="account-context" class="account-context" role="status" aria-live="polite"></p>
     <dl>
       <div><dt>MCP path</dt><dd><code id="endpoint"></code></dd></div>
       <div><dt>Status</dt><dd id="state"></dd></div>
@@ -71,7 +72,7 @@
   </section>
 
   <section id="chat-settings" hidden>
-    <h2>Chats</h2>
+    <h2 id="chats-title">Chats</h2>
     <div class="row browse">
       <label class="visually-hidden" for="chat-query">Search chats and contacts</label>
       <input id="chat-query" type="search" maxlength="200" placeholder="Name, emoji, or phone number">

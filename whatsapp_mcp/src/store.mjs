@@ -134,7 +134,7 @@ export function openAccountStore(accountDir) {
     INSERT INTO contacts (id, name, savedName) VALUES (?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET
       name = coalesce(excluded.name, contacts.name),
-      savedName = coalesce(excluded.savedName, contacts.savedName)
+      savedName = CASE WHEN ? THEN excluded.savedName ELSE contacts.savedName END
   `)
   const putMessage = db.prepare(`
     INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt)
@@ -240,7 +240,7 @@ export function openAccountStore(accountDir) {
       if (isChatId(id)) putChat.run(id, name ?? null, Number.isSafeInteger(lastActivity) ? lastActivity : null)
     }),
     saveContacts: items => applyBatch(db, items, ({ id, name, savedName }) => {
-      if (isParticipantId(id)) putContact.run(id, name ?? null, savedName ?? null)
+      if (isParticipantId(id)) putContact.run(id, name ?? null, savedName ?? null, savedName !== undefined ? 1 : 0)
     }),
     saveMessages: items => {
       const firstSeenAt = Date.now()
