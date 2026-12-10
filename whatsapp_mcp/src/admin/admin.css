@@ -90,8 +90,13 @@ button.chat-open:hover .chat-copy strong { text-decoration: underline; }
 .chat-copy strong, .chat-copy small { display: block; overflow-wrap: anywhere; }
 .chat-open time { white-space: nowrap; font-size: .75rem; }
 #chats > li > .secondary { font-size: .8rem; }
+.permission-switch { display: flex; flex: 0 0 auto; border: 1px solid var(--line); border-radius: .4rem; overflow: hidden; }
+.permission-option { border: 0; border-radius: 0; padding: .4rem .5rem; background: var(--panel); color: inherit; font-size: .75rem; white-space: nowrap; }
+.permission-option[aria-checked="true"] { background: var(--accent); color: var(--panel); }
+.permission-option + .permission-option { border-left: 1px solid var(--line); }
 summary { cursor: pointer; margin-block: .75rem; }
 @media (max-width: 420px) {
   .chat-open { flex-wrap: wrap; }
   .chat-open time { margin-left: 3.15rem; }
+  .permission-option { padding: .35rem .25rem; font-size: .68rem; }
 }

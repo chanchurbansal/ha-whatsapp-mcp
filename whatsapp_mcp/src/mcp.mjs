@@ -71,11 +71,12 @@ function parseUtcTimestamp(value) {
   return timestamp
 }
 
-function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.16' })
+function createServer(account, logger, { canSend = true, canCreateGroup = true } = {}) {
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.17' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+  const send = { ...write, destructiveHint: true }
 
   server.registerTool('list_chats', {
     description: 'List permitted synced WhatsApp chats, most recent first. Search by name, emoji, phone number, or chat ID.',
@@ -149,16 +150,14 @@ function createServer(account, logger, readOnlyConnector) {
     return success({ messages })
   })
 
-  if (readOnlyConnector) return server
-
-  server.registerTool('send_message', {
-    description: 'Send Unicode text, an image, or a video to a permitted WhatsApp chat. With media, text is the caption.',
+  if (canSend) server.registerTool('send_message', {
+    description: 'Send Unicode text, an image, or a video to a permitted WhatsApp chat. With media, text is the caption. Before every call, obtain the user’s explicit approval of the exact recipient and message contents. Never send based on implied or previous approval. This tool is available only when the chat has Read and send permission.',
     inputSchema: {
       chatId: chatIdSchema,
       text: z.string().max(4096).optional(),
       media: mediaSchema.optional(),
     },
-    annotations: write,
+    annotations: send,
   }, async ({ chatId, text, media }) => {
     if (permission(account, chatId) !== 'read_send') return failure('This chat is not set to Read and send')
     if (!text?.trim() && !media) return failure('Provide text or media')
@@ -173,6 +172,8 @@ function createServer(account, logger, readOnlyConnector) {
       return failure('Could not confirm the send. Check WhatsApp before retrying.')
     }
   })
+
+  if (!canCreateGroup) return server
 
   server.registerTool('create_group', {
     description: 'Create a WhatsApp group with permitted contacts. Each participant status shows whether membership was confirmed.',
@@ -210,10 +211,11 @@ export function mcpHandler(accounts, logger, oauth) {
     const header = req.headers.authorization
     const authenticate = () => {
       if (webhook) {
-        if (oauth.validate(slug, header)) return { account: accounts.get(slug), readOnly: true }
+        const grant = oauth.validate(slug, header)
+        if (grant) return { account: accounts.get(slug), canSend: grant.canSend, canCreateGroup: false }
         throw new RequestError(401, 'OAuth token required')
       }
-      return { account: accounts.authenticate(slug, header), readOnly: false }
+      return { account: accounts.authenticate(slug, header), canSend: true, canCreateGroup: true }
     }
     let auth
     try {
@@ -222,7 +224,7 @@ export function mcpHandler(accounts, logger, oauth) {
       const discovery = webhook && oauth.discovery(slug)
       if (error.status === 401 && discovery) {
         return json(res, 401, { error: 'invalid_token' }, {
-          'WWW-Authenticate': `Bearer resource_metadata="${discovery}", scope="whatsapp:read"`,
+          'WWW-Authenticate': `Bearer resource_metadata="${discovery}", scope="whatsapp:read whatsapp:send"`,
         })
       }
       throw error
@@ -235,7 +237,7 @@ export function mcpHandler(accounts, logger, oauth) {
     const parsedBody = await readJson(req, encodedLimit + 64 * 1024)
     // Reading a video may take time. Reject credentials rotated while the request was uploading.
     auth = authenticate()
-    const server = createServer(auth.account, logger, auth.readOnly)
+    const server = createServer(auth.account, logger, auth)
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')

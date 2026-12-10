@@ -18,7 +18,7 @@ If the phone revokes a linked session, this version shows the old slot as logged
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
 
-In **Chats**, the five most recent chats appear first. Search by name, emoji in the name, or phone number to see matches instead. Select **Load more** to reveal five more entries. Select a chat to see a contact’s **About** or a group’s description and members. Select the access button beside a chat to edit its rule.
+In **Chats**, the five most recent chats appear first and update automatically every five seconds while the page is open. Search by name, emoji in the name, or phone number to see matches instead. Select **Load more** to reveal more entries. Select a chat to see a contact’s **About** or a group’s description and members. Use the three-way control beside each chat to set Blocked, Read only, or Read and send. If a permission filter is selected, a chat switched out of that filter remains visible for five seconds.
 
 ## Connect an MCP client
 
@@ -45,9 +45,9 @@ curl -i --max-time 15 "$mcp_url"
 - **200 with an empty body** can mean Home Assistant received an unregistered webhook. Check the app logs for a successful bridge config entry and account webhook registration, then confirm Home Assistant was restarted after the bridge was first installed or updated.
 - **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
 
-OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint still supports sending and group creation when enabled in the account settings.
+OAuth grants read access to permitted chats. A client that requests the optional `whatsapp:send` scope also receives `send_message`; that tool is available only for chats set to **Read and send**. If an existing ChatGPT connection lacks the send tool, reconnect it so it can request the additional scope. Before every send, the assistant must ask for explicit approval of the exact recipient and message contents. The tool is marked as a destructive action so compatible MCP clients can request confirmation. OAuth does not expose group creation. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint supports sending and group creation when enabled in the account settings.
 
-Every account blocks chats by default. Set an individual chat to **Read only** or **Read and send** to grant access. The Chats list can filter by account default, read-only, or read-and-send permission. Group creation remains an account-level setting; participants must also have chat access. Chat permissions govern MCP access to the linked account and do not change WhatsApp's own blocking settings. ChatGPT's OAuth connection remains read-only.
+Every account blocks chats by default. Set an individual chat to **Read only** or **Read and send** to grant access. The Chats list can filter by account default, read-only, or read-and-send permission. Group creation remains an account-level setting; participants must also have chat access. Chat permissions govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
 
 WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete.
 
@@ -58,7 +58,7 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
-| `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
+| `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit user approval for each exact recipient and message before every call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
 | `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Set the new group to Read only or Read and send before reading it or sending messages. |
 
 The media formats supported by the send tool are JPEG, PNG, WebP, MP4, and 3GPP. The read tool returns text, captions, and basic media metadata from synced messages.

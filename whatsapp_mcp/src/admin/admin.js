@@ -7,6 +7,7 @@ const permissionFilter = el('chat-permission-filter')
 let active
 let nextOffset = 0
 let searchTimer
+let filterRemovalTimer
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 let chatsRequest = 0
 let detailsRequest = 0
@@ -57,7 +58,6 @@ function activate(account, updateSettings) {
     detailsRequest += 1
     el('chat-details').hidden = true
     el('chat-details').replaceChildren()
-    el('chat-id').value = ''
     chatSearch.value = ''
     permissionFilter.value = 'all'
   }
@@ -120,19 +120,48 @@ function chatRow(chat) {
     open.append(time)
   }
   open.addEventListener('click', () => showDetails(chat).catch(showError))
-  const edit = document.createElement('button')
-  edit.type = 'button'
-  edit.className = 'secondary'
-  edit.textContent = { read: 'Read only', read_send: 'Read & send' }[chat.policy] ?? 'Account default · blocked'
-  edit.setAttribute('aria-label', `Edit access for ${chat.name ?? chat.id}`)
-  edit.addEventListener('click', () => {
-    el('chat-rule-panel').open = true
-    el('chat-id').value = chat.id
-    el('chat-rule-policy').value = chat.policy ?? ''
-    el('chat-rule-policy').focus()
-  })
-  row.append(open, edit)
+  const permission = document.createElement('div')
+  permission.className = 'permission-switch'
+  permission.setAttribute('role', 'radiogroup')
+  permission.setAttribute('aria-label', `Permission for ${chat.name ?? chat.id}`)
+  for (const [value, label] of [[null, 'Blocked'], ['read', 'Read'], ['read_send', 'Read + send']]) {
+    const option = document.createElement('button')
+    option.type = 'button'
+    option.className = 'permission-option'
+    option.setAttribute('role', 'radio')
+    option.setAttribute('aria-checked', String((chat.policy ?? null) === value))
+    option.textContent = label
+    option.addEventListener('click', () => saveChatPermission(chat, value, permission, option).catch(showError))
+    permission.append(option)
+  }
+  row.append(open, permission)
   return row
+}
+
+async function saveChatPermission(chat, policy, group, selected) {
+  if ((chat.policy ?? null) === policy) return
+  const options = [...group.querySelectorAll('[role="radio"]')]
+  options.forEach(option => { option.disabled = true })
+  const slug = active?.slug
+  try {
+    await api(`/${slug}/chats`, 'PUT', { chatId: chat.id, policy })
+    chat.policy = policy
+    for (const option of options) {
+      option.setAttribute('aria-checked', String(option === selected))
+    }
+    el('notice').textContent = 'Chat permission saved'
+    const filter = permissionFilter.value
+    const remainsVisible = filter === 'all' || (filter === 'default' ? policy === null : policy === filter)
+    if (!remainsVisible) {
+      clearTimeout(filterRemovalTimer)
+      filterRemovalTimer = setTimeout(() => {
+        filterRemovalTimer = undefined
+        loadChats().catch(showError)
+      }, 5000)
+    }
+  } finally {
+    options.forEach(option => { option.disabled = false })
+  }
 }
 
 async function loadChats({ append = false } = {}) {
@@ -146,6 +175,8 @@ async function loadChats({ append = false } = {}) {
   const more = el('load-more')
   el('chat-list-title').textContent = query ? 'Search results' : permission === 'all' ? 'Recent chats' : 'Chats by permission'
   if (!append) {
+    clearTimeout(filterRemovalTimer)
+    filterRemovalTimer = undefined
     nextOffset = 0
     list.replaceChildren()
     more.hidden = true
@@ -177,7 +208,7 @@ async function loadChats({ append = false } = {}) {
 }
 
 async function refreshVisibleChats() {
-  if (!active || document.hidden) return
+  if (!active || document.hidden || filterRemovalTimer !== undefined) return
   const list = el('chats')
   if (list.getAttribute('aria-busy') === 'true') return
 
@@ -279,15 +310,6 @@ submit('account-policy', async () => {
   })
   if (active.slug === slug) activate(updated, true)
   el('notice').textContent = `Settings saved for ${updated.name}`
-})
-
-submit('chat-rule', async () => {
-  await api(`/${active.slug}/chats`, 'PUT', {
-    chatId: el('chat-id').value.trim(),
-    policy: el('chat-rule-policy').value || null,
-  })
-  el('notice').textContent = 'Chat permission saved'
-  await loadChats()
 })
 
 function connectorOrigin() {

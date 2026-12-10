@@ -51,7 +51,7 @@
     </details>
     <details>
       <summary>Connect ChatGPT</summary>
-      <p>Enable OAuth for read-only access via Home Assistant sign-in. Add this account to the WhatsApp MCP Bridge first.</p>
+      <p>Enable OAuth via Home Assistant sign-in. Read access is available by default; ChatGPT can request the optional whatsapp:send scope to expose message sending. Add this account to the WhatsApp MCP Bridge first.</p>
       <label for="connector-origin">Public HTTPS origin</label>
       <input id="connector-origin" type="url" placeholder="https://mcp.example.com">
       <p>Prefilled from Home Assistant’s Internet URL when available.</p>
@@ -85,21 +85,6 @@
     <p id="chat-list-status" role="status" hidden></p>
     <button id="load-more" class="secondary" type="button" hidden>Load more</button>
     <section id="chat-details" aria-live="polite" hidden></section>
-    <details id="chat-rule-panel">
-      <summary>Chat access rules</summary>
-    <form id="chat-rule">
-      <label for="chat-id">WhatsApp chat or contact ID</label>
-      <div class="row">
-        <input id="chat-id" required maxlength="160">
-        <select id="chat-rule-policy" aria-label="Chat access rule">
-          <option value="">Account default (blocked)</option>
-          <option value="read">Read only</option>
-          <option value="read_send">Read and send</option>
-        </select>
-        <button type="submit">Save permission</button>
-      </div>
-    </form>
-    </details>
   </section>
 </main>
 </body>

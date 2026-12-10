@@ -10,7 +10,9 @@ import { InvalidGrantError, InvalidRequestError } from '@modelcontextprotocol/sd
 import { RequestError } from './accounts.mjs'
 import { httpsOrigin } from './admin/ha-origin.js'
 
-const scope = 'whatsapp:read'
+const readScope = 'whatsapp:read'
+const sendScope = 'whatsapp:send'
+const supportedScopes = new Set([readScope, sendScope, 'offline_access'])
 const prefix = '/oauth/whatsapp'
 const issuerMetadata = '/.well-known/oauth-authorization-server' + prefix
 const resourceMetadata = '/.well-known/oauth-protected-resource'
@@ -19,6 +21,13 @@ const accountSlug = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const nativeAuth = 'http://homeassistant:8123'
 const random = () => randomBytes(32).toString('base64url')
 const hash = value => createHash('sha256').update(value).digest('hex')
+function normalizeScopes(scopes) {
+  const requested = (scopes ?? []).filter(value => value !== 'offline_access')
+  if (requested.some(value => !supportedScopes.has(value)) || (requested.length && !requested.includes(readScope))) {
+    throw new InvalidRequestError('Unsupported scope')
+  }
+  return [readScope, ...(requested.includes(sendScope) ? [sendScope] : [])]
+}
 const callbackAllowed = uri => {
   const u = new URL(uri)
   // Dynamic registration never fetches the client URL. Allow only the known cloud callback origins.
@@ -76,10 +85,12 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
   function issue(client, grant, family = random()) {
     const access_token = random()
     const refresh_token = random()
-    const auth = { slug: grant.slug, resource: grant.resource, client: client.client_id, family }
+    const auth = { slug: grant.slug, resource: grant.resource, client: client.client_id, family,
+      scopes: grant.scopes ?? [readScope] }
     save('access', access_token, auth, 3600)
     save('refresh', refresh_token, auth, 30 * 86400)
-    return { access_token, refresh_token, token_type: 'Bearer', expires_in: 3600, scope }
+    return { access_token, refresh_token, token_type: 'Bearer', expires_in: 3600,
+      scope: (grant.scopes ?? [readScope]).join(' ') }
   }
 
   function grantFor(kind, id, client) {
@@ -95,13 +106,11 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
       const account = requestedPath?.startsWith(webhookPrefix) && requestedPath.slice(webhookPrefix.length)
       const origin = accountSlug.test(account ?? '') && originFor(account)
       if (!origin || requested !== resource(origin, account)) throw new InvalidRequestError('Select an enabled WhatsApp MCP account')
-      if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge) ||
-          params.scopes?.some(s => s !== scope && s !== 'offline_access')) {
-        throw new InvalidRequestError('Unsupported scope or PKCE challenge')
-      }
+      if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)) throw new InvalidRequestError('Unsupported PKCE challenge')
+      const scopes = normalizeScopes(params.scopes)
       const request = random()
       const grant = { slug: account, resource: requested, client: client.client_id,
-        redirect: params.redirectUri, state: params.state, challenge: params.codeChallenge }
+        redirect: params.redirectUri, state: params.state, challenge: params.codeChallenge, scopes }
       const verifier = random()
       const redirect = origin + prefix + '/ha-callback'
       save('ha-login', request, { ...grant, verifier, nativeRedirect: redirect }, 600)
@@ -121,11 +130,16 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
     },
     async exchangeRefreshToken(client, token, scopes, requested) {
       const grant = grantFor('refresh', token, client)
-      if ((requested && requested.href !== grant.resource) || scopes?.some(s => s !== scope && s !== 'offline_access')) {
+      let refreshedScopes
+      try { refreshedScopes = scopes === undefined ? grant.scopes ?? [readScope] : normalizeScopes(scopes) } catch {
+        throw new InvalidGrantError('OAuth grant does not match this request')
+      }
+      if ((requested && requested.href !== grant.resource) ||
+          refreshedScopes.some(scopeValue => !(grant.scopes ?? [readScope]).includes(scopeValue))) {
         throw new InvalidGrantError('OAuth grant does not match this request')
       }
       erase('refresh', token)
-      return issue(client, grant, grant.family)
+      return issue(client, { ...grant, scopes: refreshedScopes }, grant.family)
     },
     async revokeToken(client, request) {
       const token = request.token
@@ -216,7 +230,8 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(header)?.[1]
       const origin = originFor(slug)
       const grant = token && get('access', token)
-      return Boolean(origin && grant?.slug === slug && grant.resource === resource(origin, slug))
+      if (!origin || grant?.slug !== slug || grant.resource !== resource(origin, slug)) return false
+      return { canSend: (grant.scopes ?? [readScope]).includes(sendScope) }
     },
     discovery(slug) {
       const origin = originFor(slug)
@@ -233,7 +248,7 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
           token_endpoint: at + '/token', registration_endpoint: at + '/register', revocation_endpoint: at + '/revoke',
           response_types_supported: ['code'], code_challenge_methods_supported: ['S256'],
           token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-          grant_types_supported: ['authorization_code', 'refresh_token'], scopes_supported: [scope, 'offline_access'] }))
+          grant_types_supported: ['authorization_code', 'refresh_token'], scopes_supported: [readScope, sendScope, 'offline_access'] }))
         return true
       }
       const metadataPrefix = resourceMetadata + webhookPrefix
@@ -243,7 +258,7 @@ export function createOAuth(dataDir, nativeFetch = fetch) {
         if (!origin) return false
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ resource: resource(origin, slug), authorization_servers: [origin + prefix],
-          scopes_supported: [scope], bearer_methods_supported: ['header'] }))
+          scopes_supported: [readScope, sendScope], bearer_methods_supported: ['header'] }))
         return true
       }
       if (!path?.startsWith(prefix + '/')) return false

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.17
+
+- Replace the chat access rules form with a three-way Blocked, Read only, and Read and send control on each chat; delay filter-driven removal by five seconds after a change.
+- Prefer the contact's saved address-book name over WhatsApp profile names.
+- Add an optional `whatsapp:send` OAuth scope that exposes `send_message` for chats with Read and send permission. Mark sending as destructive and require explicit approval for each recipient and message.
+
 ## 0.1.16
 
 - Refresh the visible Chats list automatically every five seconds while the administration page is open, preserving its search, permission filter, and loaded pages.
