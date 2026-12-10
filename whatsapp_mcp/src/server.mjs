@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { openAccounts } from './accounts.mjs'
 import { adminHandler } from './admin.mjs'
+import { startBridgeSetup, syncBridgeIntegration } from './bridge.mjs'
 import { onError } from './http.mjs'
 import { mcpHandler } from './mcp.mjs'
 import { createOAuth } from './oauth.mjs'
@@ -56,7 +57,9 @@ export async function startServers({
   const accounts = openAccounts(dataDir, adapterFactory, logger)
   const oauth = createOAuth(dataDir, nativeFetch)
   const pending = new Set()
-  const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth), logger, pending)
+  const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth, async () => {
+    await syncBridgeIntegration(accounts.list(), logger)
+  }), logger, pending)
   const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)
   let closing
   const close = () => {
@@ -76,6 +79,7 @@ export async function startServers({
     await close()
     throw error
   }
+  void startBridgeSetup(() => accounts.list(), logger)
   return { adminServer, mcpServer, close }
 }
 

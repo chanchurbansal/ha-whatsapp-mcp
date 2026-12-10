@@ -29,17 +29,21 @@ For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the accoun
 
 For ChatGPT on Home Assistant OS, use the **WhatsApp MCP Bridge** in this repository. Home Assistant serves the webhook over its existing Internet URL and handles administrator sign-in. The bridge forwards only the configured WhatsApp account paths to the app. The client receives a WhatsApp-scoped OAuth token.
 
-1. Install or update WhatsApp MCP to version **0.1.9** and keep port 8098 unpublished on the host.
-2. Copy `custom_components/whatsapp_mcp_bridge` from this repository to Home Assistant’s `/config/custom_components/` folder. Add the account slug to `configuration.yaml` and restart Home Assistant.
-
-   ```yaml
-   whatsapp_mcp_bridge:
-     accounts:
-       - cbpersonal
-   ```
-
+1. Install or update WhatsApp MCP to **0.1.10** or later. Keep port 8098 unpublished on the host. Uninstalling the app removes its stored WhatsApp sessions and settings.
+2. Start the app. It installs or updates the WhatsApp MCP Bridge integration, creates its Home Assistant entry, and keeps the registered account webhooks in sync as accounts are added. On the first install or bridge update, Home Assistant shows a restart notification. Restart Home Assistant once so Core can load the integration. The app then completes bridge setup automatically. No custom component copy or YAML edit is needed.
 3. In **WhatsApp MCP → Connect ChatGPT**, confirm the prefilled HTTPS Internet URL and choose **Enable OAuth**. If you previously used a secret link or approval code, enable OAuth and update the URL in ChatGPT.
 4. Use the displayed `https://<your-ha-host>/api/webhook/whatsapp_mcp_<account>` URL in ChatGPT. Select **OAuth** with dynamic client registration and complete the Home Assistant sign-in. Refresh or scan the tools. [ChatGPT connector setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
+If ChatGPT says it couldn't confirm the connection, check the public endpoint before retrying. Substitute the exact URL shown by **Connect ChatGPT** and run this from outside your home network.
+
+```sh
+mcp_url='https://<your-ha-host>/api/webhook/whatsapp_mcp_<account>'
+curl -i --max-time 15 "$mcp_url"
+```
+
+- **401 with a `WWW-Authenticate: Bearer` challenge containing `resource_metadata`** means the request reached the OAuth-enabled MCP endpoint. Open that metadata URL and the authorization server's discovery URL at `https://<your-ha-host>/.well-known/oauth-authorization-server/oauth/whatsapp`. Both should return JSON. The protected resource's `resource` must exactly match the URL entered in ChatGPT.
+- **200 with an empty body** can mean Home Assistant received an unregistered webhook. Verify the bridge directory, the account slug in `configuration.yaml`, and the Core restart.
+- **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
 
 OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint still supports sending and group creation when enabled in the account settings.
 

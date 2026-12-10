@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY src ./src
+COPY bridge_component ./custom_components/whatsapp_mcp_bridge
 
 ENV NODE_ENV=production \
     DATA_DIR=/data \

@@ -1,7 +1,10 @@
 """Route WhatsApp MCP through Home Assistant's existing HTTPS endpoint."""
 
 import asyncio
+import json
+import logging
 import re
+from pathlib import Path
 
 from aiohttp import ClientError, ClientTimeout, web
 from homeassistant.components import webhook
@@ -10,6 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import voluptuous as vol
 
 DOMAIN = "whatsapp_mcp_bridge"
+_LOGGER = logging.getLogger(__name__)
 UPSTREAM = "http://54511ec4-whatsapp-mcp:8098"
 ACCOUNT = r"[a-z0-9][a-z0-9_-]{0,47}"
 WEBHOOK_PREFIX = "whatsapp_mcp_"
@@ -25,12 +29,14 @@ CONFIG_SCHEMA = vol.Schema(
 )
 
 
-async def async_setup(hass, config):
-    """Register only configured account webhooks and the app's OAuth paths."""
-    account_ids = frozenset(config[DOMAIN]["accounts"])
+async def _register_bridge(hass, account_ids):
     session = async_get_clientsession(hass)
+    bridge_data = hass.data.setdefault(DOMAIN, {})
+    for account in account_ids:
+        webhook.async_unregister(hass, WEBHOOK_PREFIX + account)
 
     async def forward(request, path):
+        _LOGGER.debug("Forwarding %s %s to the WhatsApp MCP app", request.method, path)
         if request.content_length is not None and request.content_length > LIMIT:
             return web.Response(status=413)
         body = bytearray()
@@ -46,9 +52,11 @@ async def async_setup(hass, config):
                 headers=headers, data=bytes(body) if body else None,
                 allow_redirects=False, timeout=ClientTimeout(total=40),
             ) as response:
+                _LOGGER.debug("WhatsApp MCP app returned HTTP %s for %s %s", response.status, request.method, path)
                 forwarded = {key: value for key, value in response.headers.items() if key.lower() in RESPONSE_HEADERS}
                 return web.Response(status=response.status, headers=forwarded, body=await response.read())
         except (ClientError, asyncio.TimeoutError):
+            _LOGGER.exception("Could not reach the WhatsApp MCP app for %s %s", request.method, path)
             return web.Response(status=502, text="WhatsApp MCP is unavailable.")
 
     async def handle_webhook(_hass, webhook_id, request):
@@ -81,7 +89,10 @@ async def async_setup(hass, config):
         requires_auth = False
 
         async def get(self, request, webhook_id):
-            if not webhook_id.startswith(WEBHOOK_PREFIX) or webhook_id[len(WEBHOOK_PREFIX):] not in account_ids:
+            if (
+                not webhook_id.startswith(WEBHOOK_PREFIX)
+                or webhook_id[len(WEBHOOK_PREFIX):] not in bridge_data.get("accounts", set())
+            ):
                 return web.Response(status=404)
             return await forward(request, "/.well-known/oauth-protected-resource/api/webhook/" + webhook_id)
 
@@ -101,6 +112,44 @@ async def async_setup(hass, config):
             user = request["hass_user"]
             return web.Response(status=204 if user.is_admin and user.is_active and not user.system_generated else 403)
 
-    for view in (OAuthView, ResourceMetadataView, IssuerMetadataView, AdminCheckView):
-        hass.http.register_view(view)
+    if not bridge_data.get("views_registered"):
+        for view in (OAuthView, ResourceMetadataView, IssuerMetadataView, AdminCheckView):
+            hass.http.register_view(view)
+        bridge_data["views_registered"] = True
+    bridge_data["accounts"] = frozenset(account_ids)
+
+
+async def async_setup(hass, config):
+    """Keep support for the earlier YAML-based bridge setup."""
+    await _register_bridge(hass, frozenset(config[DOMAIN]["accounts"]))
+    return True
+
+
+async def async_setup_entry(hass, entry):
+    """Register the app-managed bridge from its generated account list."""
+    path = Path(hass.config.path(".whatsapp_mcp_bridge.json"))
+    try:
+        bridge_config = await hass.async_add_executor_job(
+            lambda: json.loads(path.read_text(encoding="utf-8"))
+        )
+        accounts = bridge_config["accounts"]
+        if not isinstance(accounts, list) or any(
+            not isinstance(account, str) or not re.fullmatch(ACCOUNT, account)
+            for account in accounts
+        ):
+            raise ValueError("Invalid account list")
+    except (OSError, json.JSONDecodeError, KeyError, ValueError) as error:
+        raise ValueError(f"Could not read generated bridge account list: {error}") from error
+
+    await _register_bridge(hass, frozenset(accounts))
+    _LOGGER.info("Registered WhatsApp MCP webhooks for %s account(s)", len(accounts))
+    return True
+
+
+async def async_unload_entry(hass, entry):
+    """Remove registered bridge webhooks when the config entry unloads."""
+    bridge_data = hass.data.get(DOMAIN, {})
+    for account in bridge_data.get("accounts", []):
+        webhook.async_unregister(hass, WEBHOOK_PREFIX + account)
+    bridge_data.pop("accounts", None)
     return True

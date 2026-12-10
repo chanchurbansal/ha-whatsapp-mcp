@@ -34,7 +34,7 @@ function searchPage(search) {
   return { query: query.trim(), limit: 6, offset }
 }
 
-export function adminHandler(accounts, ingressOnly, oauth) {
+export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = async () => {}) {
   return async (req, res) => {
     const address = req.socket.remoteAddress?.replace(/^::ffff:/, '')
     if (ingressOnly && address !== ingressAddress) {
@@ -56,7 +56,9 @@ export function adminHandler(accounts, ingressOnly, oauth) {
       if (method === 'GET') return json(res, 200, { accounts: accounts.list() })
       if (method === 'POST') {
         const body = objectBody(await readJson(req, 4096))
-        return json(res, 201, accounts.add(body))
+        const created = accounts.add(body)
+        await onAccountsChanged()
+        return json(res, 201, created)
       }
       throw new RequestError(405, 'Method not allowed')
     }
