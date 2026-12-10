@@ -8,6 +8,7 @@ import { onError } from './http.mjs'
 import { mcpHandler } from './mcp.mjs'
 import { createOAuth } from './oauth.mjs'
 import { createWhatsAppAdapter } from './whatsapp.mjs'
+import { logFailure, requestId } from './diagnostics.mjs'
 
 function createListener(handler, logger, pending) {
   return createServer({
@@ -16,10 +17,17 @@ function createListener(handler, logger, pending) {
     connectionsCheckingInterval: 1_000,
     keepAliveTimeout: 5_000,
   }, (req, res) => {
+    req.requestId = requestId()
+    res.setHeader('X-Request-ID', req.requestId)
     const request = handler(req, res)
-      .catch(error => onError(res, error, logger))
+      .catch(error => onError(res, error, logger, {
+        requestId: req.requestId,
+        method: req.method,
+        path: String(req.url ?? '').split('?')[0].slice(0, 256),
+      }))
       .finally(() => pending.delete(request))
     pending.add(request)
+    request.catch(error => logFailure(logger, 'http.handler', error, { requestId: req.requestId }))
   })
 }
 
@@ -60,10 +68,12 @@ export async function startServers({
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth, async () => {
     try {
       await syncBridgeIntegration(accounts.list(), logger)
+      return undefined
     } catch (error) {
-      logger.warn(`Bridge account synchronization will retry: ${error.message}`)
+      logFailure(logger, 'bridge.account_sync', error, {}, 'warn')
+      return 'Account data was saved, but Home Assistant bridge setup could not be synchronized. Check app logs.'
     }
-  }), logger, pending)
+  }, logger), logger, pending)
   const mcpServer = createListener(mcpHandler(accounts, logger, oauth), logger, pending)
   let closing
   const close = () => {
@@ -71,8 +81,13 @@ export async function startServers({
       await Promise.all([closeListener(adminServer), closeListener(mcpServer)])
       // A tool call can still be awaiting WhatsApp after its client has disconnected.
       await Promise.allSettled(pending)
-      oauth.close()
-      await accounts.close()
+      try {
+        oauth.close()
+      } catch (error) {
+        logFailure(logger, 'oauth.database_close', error, {}, 'warn')
+      } finally {
+        await accounts.close()
+      }
     })()
     return closing
   }

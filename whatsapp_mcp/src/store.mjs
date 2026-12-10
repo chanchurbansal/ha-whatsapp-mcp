@@ -52,14 +52,21 @@ export function openCatalog(dataDir) {
   }
 }
 
-function applyBatch(db, items, apply) {
-  db.exec('BEGIN')
+function applyBatch(db, items, apply, operation = 'batch') {
+  let began = false
   try {
+    db.exec('BEGIN')
+    began = true
     for (const item of items) apply(item)
     db.exec('COMMIT')
   } catch (error) {
-    db.exec('ROLLBACK')
-    throw error
+    if (!began) throw new Error(`SQLite ${operation} could not begin`, { cause: error })
+    try {
+      db.exec('ROLLBACK')
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], `SQLite ${operation} failed and rollback also failed`, { cause: error })
+    }
+    throw new Error(`SQLite ${operation} failed`, { cause: error })
   }
 }
 
@@ -264,15 +271,24 @@ export function openAccountStore(accountDir) {
     }),
     isSnapshotFresh(ownerId, maxAge = 24 * 60 * 60 * 1000, now = Date.now()) {
       if (typeof ownerId !== 'string' || !ownerId) return false
-      const owner = db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_owner')?.value
-      const syncedAt = Number(db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_synced_at')?.value)
-      return owner === ownerId && Number.isSafeInteger(syncedAt) && now - syncedAt < maxAge
+      let state
+      try {
+        const saved = db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_state')?.value
+        if (saved) state = JSON.parse(saved)
+      } catch {}
+      if (!state) {
+        state = {
+          ownerId: db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_owner')?.value,
+          syncedAt: Number(db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_synced_at')?.value),
+        }
+      }
+      return state.ownerId === ownerId && Number.isSafeInteger(state.syncedAt)
+        && state.syncedAt <= now && now - state.syncedAt < maxAge
     },
     markSnapshotSynced(ownerId, syncedAt = Date.now()) {
       if (typeof ownerId !== 'string' || !ownerId) return
-      const save = db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
-      save.run('snapshot_owner', ownerId)
-      save.run('snapshot_synced_at', String(syncedAt))
+      db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+        .run('snapshot_state', JSON.stringify({ ownerId, syncedAt }))
     },
     listChats: page => allowedRows('SELECT id, name, lastActivity FROM chats', page, false, true),
     listContacts: page => allowedRows('SELECT id, coalesce(savedName, name) AS name FROM contacts', page),

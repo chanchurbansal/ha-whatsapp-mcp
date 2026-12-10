@@ -1,11 +1,13 @@
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { acceptsToken, issueToken, openAccountStore, openCatalog, phoneNumber } from './store.mjs'
+import { classifyError, logFailure, publicErrorMessage } from './diagnostics.mjs'
 
 export class RequestError extends Error {
-  constructor(status, message) {
-    super(message)
+  constructor(status, message, { cause, retryable } = {}) {
+    super(message, { cause })
     this.status = status
+    if (retryable !== undefined) this.retryable = retryable
   }
 }
 
@@ -45,9 +47,9 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       markSnapshotSynced: store.markSnapshotSynced,
       logger,
     })
-    account.connecting = Promise.resolve().then(() => account.adapter.start()).catch(() => {
-      account.status = { state: 'failed' }
-      logger.error('WhatsApp account startup failed')
+    account.connecting = Promise.resolve().then(() => account.adapter.start()).catch(error => {
+      account.status = { state: 'failed', error: publicErrorMessage(error, 'WhatsApp account startup failed. Check app logs.') }
+      logFailure(logger, 'whatsapp.account_start', error, { account: account.slug })
     })
   }
 
@@ -60,6 +62,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
   function view(account) {
     const { slug, name, allowCreateGroup, status } = account
     return { slug, name, allowCreateGroup, state: status.state,
+      ...(status.error ? { error: status.error } : {}), ...(status.warning ? { warning: status.warning } : {}),
       pairingAvailable: Boolean(status.qr), endpoint: `/mcp/whatsapp/${slug}` }
   }
 
@@ -115,26 +118,49 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       return view(account)
     },
     async remove(account) {
-      await account.adapter.stop()
-      await account.connecting
-      account.store.close()
-      catalog.remove(account.slug)
-      accounts.delete(account.slug)
-      await rm(account.dir, { recursive: true, force: true })
-      return { deleted: true }
+      let phase = 'stop WhatsApp session'
+      try {
+        await account.adapter.stop()
+        await account.connecting
+        phase = 'close account database'
+        account.store.close()
+        phase = 'remove account catalog entry'
+        catalog.remove(account.slug)
+        accounts.delete(account.slug)
+        phase = 'remove local account files'
+        await rm(account.dir, { recursive: true, force: true })
+        return { deleted: true }
+      } catch (error) {
+        logFailure(logger, 'account.delete', error, { account: account.slug, phase })
+        const partial = phase === 'remove local account files'
+          ? ' The account was removed, but some local files may remain.'
+          : ''
+        throw new RequestError(500, `Account deletion failed during ${phase}.${partial} Refresh the account list and check app logs.`, {
+          cause: error,
+          retryable: classifyError(error).retryable,
+        })
+      }
     },
     async close() {
-      await Promise.allSettled([...accounts.values()].map(async account => {
+      const results = await Promise.allSettled([...accounts.values()].map(async account => {
         await account.adapter.stop()
         await account.connecting
       }))
-      for (const account of accounts.values()) account.store.close()
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') logFailure(logger, 'account.shutdown', result.reason,
+          { account: [...accounts.keys()][index] }, 'warn')
+      })
+      for (const account of accounts.values()) {
+        try { account.store.close() } catch (error) {
+          logFailure(logger, 'account.database_close', error, { account: account.slug })
+        }
+      }
       catalog.close()
     },
   }
 }
 
-export async function describeChat(account, chatId, visible = () => true) {
+export async function describeChat(account, chatId, visible = () => true, logger = console, requestId) {
   const { store } = account
   const id = store.canonical(chatId)
   const isGroup = id.endsWith('@g.us')
@@ -149,7 +175,9 @@ export async function describeChat(account, chatId, visible = () => true) {
       .map(memberId => ({ id: memberId, name: store.knownName(memberId), phoneNumber: phoneNumber(memberId) }))
     return { ...base, name: details.name ?? base.name, detailsAvailable: true,
       description: details.description, members }
-  } catch {
-    return { ...base, detailsAvailable: false }
+  } catch (error) {
+    logFailure(logger, 'whatsapp.chat_details', error, { account: account.slug, requestId }, 'warn')
+    return { ...base, detailsAvailable: false,
+      error: publicErrorMessage(error, 'Live WhatsApp details are unavailable. Try again.') }
   }
 }

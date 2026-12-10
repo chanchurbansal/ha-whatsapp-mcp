@@ -9,6 +9,7 @@ import { revocationHandler } from '@modelcontextprotocol/sdk/server/auth/handler
 import { InvalidGrantError, InvalidRequestError } from '@modelcontextprotocol/sdk/server/auth/errors.js'
 import { RequestError } from './accounts.mjs'
 import { httpsOrigin } from './admin/ha-origin.js'
+import { logFailure, requestId } from './diagnostics.mjs'
 
 const readScope = 'whatsapp:read'
 const sendScope = 'whatsapp:send'
@@ -191,13 +192,29 @@ export function createOAuth(dataDir, nativeFetch = fetch, logger = console) {
     try {
       const exchange = await postToHA(new URLSearchParams({ grant_type: 'authorization_code', code,
         client_id: configNow.origin + '/', redirect_uri: grant.nativeRedirect, code_verifier: grant.verifier }))
-      if (!exchange.ok) return res.status(403).send('Home Assistant rejected the sign-in.')
+      if (!exchange.ok) {
+        const retryable = exchange.status === 408 || exchange.status === 425 || exchange.status === 429 || exchange.status >= 500
+        logger.warn(JSON.stringify({ event: 'dependency_request_failed', operation: 'oauth.ha_token_exchange',
+          request_id: req.requestId, status: exchange.status, retryable }))
+        return res.status(retryable ? 502 : 403).send(retryable
+          ? 'Home Assistant is temporarily unavailable. Start the connection again.'
+          : 'Home Assistant could not complete sign-in. Check administrator approval and start the connection again.')
+      }
       const tokens = await exchange.json()
       refresh = tokens.refresh_token
       if (typeof tokens.access_token !== 'string') return res.sendStatus(403)
       const check = await nativeFetch(nativeAuth + '/api/whatsapp_mcp_bridge/admin', { redirect: 'error',
         headers: { Authorization: `Bearer ${tokens.access_token}` }, signal: AbortSignal.timeout(8000) })
-      if (check.status !== 204 || !config(grant.slug)?.native) return res.status(403).send('A Home Assistant administrator must approve access.')
+      if (check.status !== 204) {
+        const retryable = check.status === 408 || check.status === 425 || check.status === 429 || check.status >= 500
+        logFailure(logger, 'oauth.ha_admin_approval_check', Object.assign(new Error('Home Assistant approval check failed'), {
+          status: check.status, retryable,
+        }), { requestId: req.requestId }, retryable ? 'warn' : 'error')
+        return res.status(retryable ? 502 : 403).send(retryable
+          ? 'Home Assistant is temporarily unavailable. Start the connection again.'
+          : 'A Home Assistant administrator must approve access.')
+      }
+      if (!config(grant.slug)?.native) return res.status(403).send('Account OAuth was disabled during sign-in. Start again.')
       const appCode = random()
       // Home Assistant credentials and the internal verifier never enter the client grant.
       const { verifier, nativeRedirect, ...clientGrant } = grant
@@ -207,19 +224,38 @@ export function createOAuth(dataDir, nativeFetch = fetch, logger = console) {
       if (grant.state) redirect.searchParams.set('state', grant.state)
       logger.info('WhatsApp MCP OAuth sign-in completed')
       res.redirect(303, redirect.href)
-    } catch {
-      logger.error('WhatsApp MCP OAuth callback processing failed after state validation')
-      if (!res.headersSent) res.status(502).send('Could not complete Home Assistant sign-in.')
+    } catch (error) {
+      const id = req.requestId ?? requestId()
+      logFailure(logger, 'oauth.callback', error, { requestId: id })
+      if (!res.headersSent) res.status(502).send(`Could not complete Home Assistant sign-in. Start again. Reference ${id}.`)
     } finally {
       if (typeof refresh === 'string') {
-        await postToHA(new URLSearchParams({ action: 'revoke', token: refresh })).catch(() => {})
+        await postToHA(new URLSearchParams({ action: 'revoke', token: refresh })).then(response => {
+          if (!response.ok) logFailure(logger, 'oauth.temporary_refresh_revoke', Object.assign(
+            new Error('Home Assistant rejected temporary token revocation'), {
+              status: response.status,
+              retryable: response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500,
+            }), { requestId: req.requestId }, 'warn')
+        }).catch(error => {
+          logFailure(logger, 'oauth.temporary_refresh_revoke', error, { requestId: req.requestId }, 'warn')
+        })
       }
     }
   })
   app.use((req, res) => res.sendStatus(404))
   app.use((error, req, res, next) => {
-    if (res.headersSent) return next(error)
-    res.status(error.status === 413 ? 413 : 400).json({ error: 'invalid_request' })
+    if (res.headersSent) {
+      logFailure(logger, 'oauth.response', error, { requestId: req.requestId })
+      return next(error)
+    }
+    const status = Number(error.status)
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      if (status === 429) return res.status(429).json({ error: 'temporarily_unavailable' })
+      return res.status(status).json({ error: status === 413 ? 'request_too_large' : 'invalid_request' })
+    }
+    const id = req.requestId ?? requestId()
+    logFailure(logger, 'oauth.request', error, { requestId: id })
+    return res.status(500).json({ error: 'server_error', request_id: id })
   })
 
   return {

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describeChat, RequestError } from './accounts.mjs'
 import { json, objectBody, readJson } from './http.mjs'
 import { isChatId } from './store.mjs'
+import { classifyError, logFailure, publicErrorMessage } from './diagnostics.mjs'
 
 const assets = new Map([
   ['/', ['text/html; charset=utf-8', readFileSync(new URL('./admin/index.html', import.meta.url))]],
@@ -38,7 +39,7 @@ function searchPage(search) {
   return { query: query.trim(), limit: pageSize + 1, offset }
 }
 
-export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = async () => {}) {
+export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = async () => {}, logger = console) {
   return async (req, res) => {
     const address = req.socket.remoteAddress?.replace(/^::ffff:/, '')
     if (ingressOnly && address !== ingressAddress) {
@@ -61,8 +62,8 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       if (method === 'POST') {
         const body = objectBody(await readJson(req, 4096))
         const created = accounts.add(body)
-        await onAccountsChanged()
-        return json(res, 201, created)
+        const warning = await onAccountsChanged()
+        return json(res, 201, warning ? { ...created, warning } : created)
       }
       throw new RequestError(405, 'Method not allowed')
     }
@@ -74,9 +75,16 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     if (!operation && method === 'GET') return json(res, 200, accounts.view(account))
     if (!operation && method === 'DELETE') {
       const result = await accounts.remove(account)
-      oauth.disable(account.slug)
-      await onAccountsChanged()
-      return json(res, 200, result)
+      let warning
+      try {
+        oauth.disable(account.slug)
+      } catch (error) {
+        logFailure(logger, 'oauth.revoke_account_grants_after_delete', error, { account: account.slug, requestId: req.requestId }, 'error')
+        warning = 'Account data was deleted, but OAuth grants could not be revoked. Check app logs.'
+      }
+      const bridgeWarning = await onAccountsChanged()
+      const warnings = [warning, bridgeWarning].filter(Boolean)
+      return json(res, 200, warnings.length ? { ...result, warning: warnings.join(' ') } : result)
     }
     if (!operation && method === 'PATCH') {
       const body = objectBody(await readJson(req, 4096))
@@ -90,7 +98,12 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       try {
         return json(res, 200, await account.adapter.refreshSnapshot())
       } catch (error) {
-        throw new RequestError(503, error.message || 'WhatsApp chat and contact refresh failed')
+        const facts = classifyError(error)
+        const failure = new RequestError(facts.retryable ? 503 : 500,
+          publicErrorMessage(error, 'Chat and contact refresh failed. Check app logs.'), {
+            cause: error, retryable: facts.retryable,
+          })
+        throw failure
       }
     }
     if (operation === 'chats' && method === 'GET') {
@@ -107,7 +120,7 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     if (operation === 'chat-details' && method === 'GET') {
       const id = searchParams.get('id')
       if (!isChatId(id)) throw new RequestError(400, 'Provide a valid chat ID')
-      return json(res, 200, await describeChat(account, id))
+      return json(res, 200, await describeChat(account, id, undefined, logger, req.requestId))
     }
     if (operation === 'chats' && method === 'PUT') {
       const { chatId, policy } = objectBody(await readJson(req, 4096))

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6
+
+- Add structured, redacted failure logs with request references across HTTP, MCP, WhatsApp, OAuth, storage, and Home Assistant bridge operations.
+- Classify transient dependency failures and retry safe connection, snapshot, event persistence, and bridge setup operations with bounded backoff; avoid retrying message sends or group creation when the outcome could be ambiguous.
+- Show account connection and snapshot failures in the admin UI, include operation and request references in API errors, and retain visible chat data with backoff when auto-refresh fails.
+- Report when a live WhatsApp event could not be persisted after bounded retries so the account does not silently appear fully current.
+- Batch full contact, alias, and chat snapshots into a small number of database transactions to reduce event-loop blocking.
+- Preserve cleanup and account-list updates when OAuth grant revocation fails during account deletion.
+
 ## 1.0.5
 
 - Use the persisted chat activity value for recent-chat ordering instead of recalculating it from message history on each query.

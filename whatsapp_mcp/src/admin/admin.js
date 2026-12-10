@@ -9,6 +9,9 @@ let nextOffset = 0
 let searchTimer
 let filterRemovalTimer
 let snapshotRefreshingSlug
+let pollFailures = 0
+let pollTimer
+let polling = false
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 let chatsRequest = 0
 let detailsRequest = 0
@@ -16,18 +19,28 @@ let accountsRequest = 0
 
 async function api(path, method = 'GET', data) {
   const options = { method, credentials: 'same-origin' }
+  const operation = `${method} ${new URL(`./api/accounts${path}`, import.meta.url).pathname}`
   if (method !== 'GET') {
     options.headers = { 'Content-Type': 'application/json', 'X-HA-WhatsApp-Admin': '1' }
     options.body = JSON.stringify(data ?? {})
   }
-  const response = await fetch(new URL(`./api/accounts${path}`, import.meta.url), options)
-  const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null
-  if (!response.ok || !body) throw new Error(body?.error ?? `Request failed (${response.status})`)
-  return body
+  try {
+    const response = await fetch(new URL(`./api/accounts${path}`, import.meta.url), options)
+    const body = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null
+    if (!response.ok || !body) {
+      const error = new Error(`${body?.error ?? `Request failed (${response.status})`}${body?.request_id ? ` (reference ${body.request_id})` : ''}`)
+      error.operation = operation
+      throw error
+    }
+    return body
+  } catch (error) {
+    if (!error.operation) error.operation = operation
+    throw error
+  }
 }
 
 function showError(error) {
-  el('notice').textContent = error.message
+  el('notice').textContent = error.operation ? `${error.operation} failed: ${error.message}` : error.message
 }
 
 function showToken(token, name) {
@@ -52,7 +65,7 @@ function activate(account, updateSettings) {
   el('account-title').textContent = `Account settings · ${account.name}`
   el('chats-title').textContent = `Chats · ${account.name}`
   el('endpoint').textContent = account.endpoint
-  el('state').textContent = account.state.replaceAll('_', ' ')
+  el('state').textContent = [account.state.replaceAll('_', ' '), account.error, account.warning].filter(Boolean).join(' · ')
   el('reconnect').hidden = account.state === 'connected' || account.pairingAvailable
   el('pairing').hidden = !account.pairingAvailable
   el('refresh-snapshot').disabled = account.state !== 'connected' || snapshotRefreshingSlug === account.slug
@@ -151,6 +164,7 @@ async function saveChatPermission(chat, policy, group, selected) {
   const slug = active?.slug
   try {
     await api(`/${slug}/chats`, 'PUT', { chatId: chat.id, policy })
+    if (active?.slug !== slug) return
     chat.policy = policy
     for (const option of options) {
       option.setAttribute('aria-checked', String(option === selected))
@@ -203,7 +217,7 @@ async function loadChats({ append = false } = {}) {
     }
   } catch (error) {
     if (request !== chatsRequest) return
-    status.textContent = error.message
+    status.textContent = `Loading chats failed: ${error.message}`
     status.hidden = false
   } finally {
     if (request === chatsRequest) {
@@ -213,7 +227,7 @@ async function loadChats({ append = false } = {}) {
   }
 }
 
-async function refreshVisibleChats() {
+async function refreshVisibleChats({ quiet = false } = {}) {
   if (!active || document.hidden || filterRemovalTimer !== undefined) return
   const list = el('chats')
   if (list.getAttribute('aria-busy') === 'true') return
@@ -241,7 +255,10 @@ async function refreshVisibleChats() {
       el('chat-list-status').hidden = true
     }
   } catch (error) {
-    if (request === chatsRequest) showError(error)
+    if (request === chatsRequest) {
+      if (!quiet) showError(error)
+      throw error
+    }
   } finally {
     if (request === chatsRequest) list.setAttribute('aria-busy', 'false')
   }
@@ -258,7 +275,7 @@ async function showDetails(chat) {
   title.textContent = item.name || item.phoneNumber || item.id
   const detail = document.createElement('p')
   const profile = item.type === 'group' ? item.description : item.about
-  detail.textContent = [item.phoneNumber, profile || (item.detailsAvailable ? '' : 'Profile details unavailable')]
+  detail.textContent = [item.phoneNumber, profile || (item.detailsAvailable ? '' : item.error || 'Profile details unavailable')]
     .filter(Boolean).join(' · ')
   const close = document.createElement('button')
   close.type = 'button'
@@ -292,9 +309,9 @@ function submit(form, action) {
 
 submit('add-account', async () => {
   const name = el('name').value.trim()
-  const { slug, token } = await api('', 'POST', { name })
+  const { slug, token, warning } = await api('', 'POST', { name })
   el('name').value = ''
-  el('notice').textContent = `${name} added`
+  el('notice').textContent = warning || `${name} added`
   showToken(token, name)
   await refresh(slug)
 })
@@ -393,14 +410,15 @@ el('delete-account').addEventListener('click', async () => {
   const button = el('delete-account')
   button.disabled = true
   try {
-    await api(`/${account.slug}`, 'DELETE')
+    const result = await api(`/${account.slug}`, 'DELETE')
     el('credential').hidden = true
     el('token').textContent = ''
     el('token-account').textContent = ''
-    el('notice').textContent = `${account.name} deleted`
+    el('notice').textContent = result.warning || `${account.name} deleted`
     await refresh()
   } catch (error) {
     showError(error)
+    await refresh().catch(refreshError => showError(refreshError))
   } finally {
     button.disabled = false
   }
@@ -420,7 +438,7 @@ el('refresh-snapshot').addEventListener('click', async () => {
     el('snapshot-status').textContent = `Refreshed ${result.chats} chats and ${result.contacts} contacts for ${active.name}.`
     await loadChats()
   } catch (error) {
-    if (active?.slug === slug) el('snapshot-status').textContent = error.message
+    if (active?.slug === slug) el('snapshot-status').textContent = `Chat and contact refresh failed: ${error.message}`
   } finally {
     if (snapshotRefreshingSlug === slug) snapshotRefreshingSlug = undefined
     if (active?.slug === slug) button.disabled = active.state !== 'connected'
@@ -437,12 +455,31 @@ el('load-more').addEventListener('click', () => loadChats({ append: true }))
 
 el('connector-origin').value = configuredHomeAssistantOrigin(window)
 refresh().catch(showError)
-setInterval(async () => {
+async function poll() {
+  if (polling) return schedulePoll(5000)
+  polling = true
   try {
     await refresh()
     updateQr()
-    await refreshVisibleChats()
+    if (!document.hidden) await refreshVisibleChats({ quiet: true })
+    if (pollFailures) {
+      pollFailures = 0
+      if (el('notice').textContent.startsWith('Live refresh failed')) el('notice').textContent = ''
+    }
+    schedulePoll(document.hidden ? 15_000 : 5000)
   } catch (error) {
-    showError(error)
+    pollFailures += 1
+    const delay = Math.min(60_000, 5000 * (2 ** Math.min(pollFailures - 1, 4)))
+    el('notice').textContent = `Live refresh failed${error.operation ? ` (${error.operation})` : ''}: ${error.message}. Showing the last saved data. Retrying in ${Math.ceil(delay / 1000)} seconds.`
+    schedulePoll(delay)
+  } finally {
+    polling = false
   }
-}, 5000)
+}
+
+function schedulePoll(delay) {
+  clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => { void poll() }, delay)
+}
+
+schedulePoll(5000)

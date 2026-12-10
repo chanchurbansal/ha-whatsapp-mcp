@@ -1,12 +1,8 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { classifyError, logFailure, publicErrorMessage, retryDelay, retryTransient } from './diagnostics.mjs';
 
 const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt']);
-
-function errorDetails(error) {
-  const details = error instanceof Error ? error.stack || `${error.name}: ${error.message}` : String(error);
-  return details.slice(0, 6000);
-}
 
 function serialized(value) {
   if (typeof value === 'string') return value;
@@ -81,7 +77,7 @@ function toMessage(message, selfId) {
 }
 
 export function createWhatsAppAdapter({
-  sessionDir, onStatus, onChats, onContacts, onMessages, onAliases,
+  slug = 'unknown', sessionDir, onStatus, onChats, onContacts, onMessages, onAliases,
   isSnapshotFresh = () => false, markSnapshotSynced = () => {}, logger = console,
   loadLibrary = () => import('whatsapp-web.js'),
 }) {
@@ -96,6 +92,10 @@ export function createWhatsAppAdapter({
   let online = false;
   let requiresRelink = false;
   let snapshotQueue = Promise.resolve();
+  let forcedSnapshot;
+  let snapshotRetryTimer;
+  let snapshotAttempts = 0;
+  const tasks = new Set();
   const contactsById = new Map();
   const authDir = join(sessionDir, 'webjs-auth');
 
@@ -117,10 +117,18 @@ export function createWhatsAppAdapter({
       onStatus({ state: 'connecting' });
       try {
         await active?.destroy();
-      } catch {
-        logger.warn('WhatsApp Web browser cleanup failed during reconnect');
+      } catch (error) {
+        logFailure(logger, 'whatsapp.browser_cleanup', error, { account: slug }, 'warn');
       }
-      if (reauthenticate) await rm(authDir, { recursive: true, force: true });
+      if (reauthenticate) {
+        try {
+          await rm(authDir, { recursive: true, force: true });
+        } catch (error) {
+          logFailure(logger, 'whatsapp.session_reset', error, { account: slug });
+          onStatus({ state: 'failed', error: 'Could not reset the linked session. Check app logs.' });
+          throw error;
+        }
+      }
       if (current === generation) await beginConnect();
     })();
     pendingReconnect = operation.finally(() => { pendingReconnect = undefined; });
@@ -132,30 +140,93 @@ export function createWhatsAppAdapter({
     return client;
   }
 
-  function scheduleReconnect(current, reason) {
+  function connectionErrorFacts(error) {
+    const facts = classifyError(error)
+    const detail = `${error?.name ?? ''} ${error?.message ?? ''}`
+    if (!facts.retryable && (/^(?:TimeoutError|ProtocolError|TargetCloseError)$/.test(error?.name ?? '')
+      || /target closed|browser has disconnected|navigation timeout|timed? ?out/i.test(detail))) {
+      error.retryable = true
+      return { ...facts, retryable: true }
+    }
+    return facts
+  }
+
+  function track(task, operation, level = 'error') {
+    let tracked;
+    tracked = Promise.resolve(task).catch(error => {
+      logFailure(logger, operation, error, { account: slug }, level);
+      if (operation === 'whatsapp.message_event' || operation === 'whatsapp.contact_changed') {
+        onStatus({ state: online ? 'connected' : 'disconnected',
+          warning: 'A WhatsApp update could not be saved. Local chat data may be incomplete; check app logs.' });
+      }
+    }).finally(() => tasks.delete(tracked));
+    tasks.add(tracked);
+    return tracked;
+  }
+
+  function persist(operation, action) {
+    return retryTransient(operation, action, {
+      attempts: 3,
+      delay: attempt => retryDelay(attempt, { baseMs: 100, maxMs: 1000 }),
+      onRetry: ({ attempt, waitMs, error }) => logger.warn(JSON.stringify({ event: 'retry_scheduled',
+        operation, account: slug, attempt, delay_ms: waitMs, code: classifyError(error).code,
+        sqlite_code: classifyError(error).sqlite_code })),
+    })
+  }
+
+  function scheduleReconnect(current, reason, error) {
     if (current !== generation || requiresRelink || retry) return;
+    const facts = connectionErrorFacts(error);
+    if (error && !facts.retryable) {
+      onStatus({ state: 'failed', error: publicErrorMessage(error, 'WhatsApp could not start. Check app logs.') });
+      return;
+    }
     online = false;
     onStatus({ state: 'disconnected' });
-    const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempts++, 6));
-    logger.warn(`WhatsApp Web disconnected; reconnecting in ${delay}ms (${String(reason || 'unknown')})`);
+    const attempt = ++attempts;
+    const delay = retryDelay(attempt);
+    logger.warn(JSON.stringify({ event: 'retry_scheduled', operation: 'whatsapp.connect', account: slug,
+      attempt, delay_ms: delay, retryable: true, reason: String(reason || 'unknown') }));
     retry = setTimeout(() => {
       retry = undefined;
-      beginConnect();
+      void beginConnect().catch(retryError => logFailure(logger, 'whatsapp.connect_retry', retryError, { account: slug }));
     }, delay);
     retry.unref();
+  }
+
+  function scheduleSnapshotRetry(active, current, error) {
+    const facts = logFailure(logger, 'whatsapp.snapshot', error, { account: slug },
+      classifyError(error).retryable ? 'warn' : 'error');
+    onStatus({ state: 'connected', warning: facts.retryable
+      ? 'Chat and contact refresh failed; retrying automatically.'
+      : 'Chat and contact refresh failed. Use Refresh chats and contacts.' });
+    if (!facts.retryable || snapshotAttempts >= 5 || snapshotRetryTimer) return;
+    const attempt = ++snapshotAttempts;
+    const delay = retryDelay(attempt, { baseMs: 2000, maxMs: 60_000 });
+    logger.warn(JSON.stringify({ event: 'retry_scheduled', operation: 'whatsapp.snapshot', account: slug,
+      attempt, delay_ms: delay, retryable: true }));
+    snapshotRetryTimer = setTimeout(() => {
+      snapshotRetryTimer = undefined;
+      if (current !== generation || client !== active || !online) return;
+      void track(syncSnapshot(active, current, true).then(() => {
+        snapshotAttempts = 0;
+        onStatus({ state: 'connected' });
+      }).catch(nextError => scheduleSnapshotRetry(active, current, nextError)), 'whatsapp.snapshot_retry', 'warn');
+    }, delay);
+    snapshotRetryTimer.unref();
   }
 
   async function emitContact(contact) {
     const value = toContact(contact);
     if (!value) return;
     contactsById.set(value.id, contact);
-    onContacts([value]);
+    await persist('whatsapp.contact_persist', () => onContacts([value]));
 
     const id = normalizeId(contact.id);
     const number = typeof contact.number === 'string' ? contact.number.replace(/\D/g, '') : '';
     if (id.endsWith('@lid') && number) {
       const phoneId = `${number}@s.whatsapp.net`;
-      onAliases([{ lid: id, pn: phoneId }]);
+      await persist('whatsapp.alias_persist', () => onAliases([{ lid: id, pn: phoneId }]));
       contactsById.set(phoneId, contact);
     }
   }
@@ -169,13 +240,13 @@ export function createWhatsAppAdapter({
         try {
           contact = await chat.getContact();
           await emitContact(contact);
-        } catch {
-          // Keep the chat visible even when WhatsApp Web cannot resolve its contact model.
+        } catch (error) {
+          logFailure(logger, 'whatsapp.contact_lookup', error, { account: slug }, 'debug');
         }
       }
     }
     const value = toChat(chat, contact?.name || contact?.shortName || contact?.pushname);
-    if (value) onChats([value]);
+    if (value) await persist('whatsapp.chat_persist', () => onChats([value]));
   }
 
   async function emitMessage(message, current) {
@@ -183,15 +254,22 @@ export function createWhatsAppAdapter({
     const selfId = normalizeId(client?.info?.wid);
     const value = toMessage(message, selfId);
     if (!value) return;
-    onMessages([value]);
+    await persist('whatsapp.message_persist', async () => onMessages([value]));
     try {
       const chat = await message.getChat();
       if (current === generation) await emitChat(chat);
-    } catch {
-      onChats([{ id: value.chatId }]);
+    } catch (error) {
+      logFailure(logger, 'whatsapp.message_chat_lookup', error, { account: slug }, 'warn');
+      if (current === generation) await persist('whatsapp.chat_activity_persist', () =>
+        onChats([{ id: value.chatId, lastActivity: value.timestamp }]))
     }
     if (message.author) {
-      try { await emitContact(await client.getContactById(webId(message.author))); } catch { /* optional metadata */ }
+      try {
+        const contact = await client.getContactById(webId(message.author));
+        if (current === generation) await emitContact(contact);
+      } catch (error) {
+        logFailure(logger, 'whatsapp.message_author_lookup', error, { account: slug }, 'debug');
+      }
     }
   }
 
@@ -205,8 +283,28 @@ export function createWhatsAppAdapter({
       }
       const [contacts, chats] = await Promise.all([active.getContacts(), active.getChats()]);
       if (current !== generation || client !== active) throw new Error('WhatsApp account disconnected during sync.')
-      for (const contact of contacts) await emitContact(contact);
-      for (const chat of chats) await emitChat(chat, contactsById.get(normalizeId(chat?.id)));
+      const contactRows = [];
+      const aliasRows = [];
+      for (const contact of contacts) {
+        const value = toContact(contact);
+        if (!value) continue;
+        contactRows.push(value);
+        contactsById.set(value.id, contact);
+        const id = normalizeId(contact.id);
+        const number = typeof contact.number === 'string' ? contact.number.replace(/\D/g, '') : '';
+        if (id.endsWith('@lid') && number) {
+          const phoneId = `${number}@s.whatsapp.net`;
+          aliasRows.push({ lid: id, pn: phoneId });
+          contactsById.set(phoneId, contact);
+        }
+      }
+      const chatRows = chats.map(chat => {
+        const contact = contactsById.get(normalizeId(chat?.id));
+        return toChat(chat, contact?.name || contact?.shortName || contact?.pushname);
+      }).filter(Boolean);
+      if (contactRows.length) onContacts(contactRows);
+      if (aliasRows.length) onAliases(aliasRows);
+      if (chatRows.length) onChats(chatRows);
       markSnapshotSynced(ownerId);
       logger.info(`WhatsApp Web synced ${chats.length} chat(s) and ${contacts.length} contact(s)`);
       return { skipped: false, chats: chats.length, contacts: contacts.length };
@@ -258,8 +356,9 @@ export function createWhatsAppAdapter({
       active.on('auth_failure', () => {
         if (client !== active || current !== generation) return;
         logger.warn('WhatsApp Web session needs reauthentication; requesting a new pairing QR');
-        void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
-          if (current === generation) onStatus({ state: 'failed' });
+        void reconnect({ reauthenticate: true, previousClient: active }).catch(error => {
+          logFailure(logger, 'whatsapp.reconnect_after_auth_failure', error, { account: slug });
+          if (current === generation) onStatus({ state: 'failed', error: publicErrorMessage(error) });
         });
       });
       active.on('ready', () => {
@@ -267,16 +366,16 @@ export function createWhatsAppAdapter({
         attempts = 0;
         online = true;
         onStatus({ state: 'connected' });
-        void syncSnapshot(active, current).catch(() => {
-          logger.error('WhatsApp Web chat and contact sync failed');
-        });
+        void track(syncSnapshot(active, current).then(() => { snapshotAttempts = 0 })
+          .catch(error => scheduleSnapshotRetry(active, current, error)), 'whatsapp.snapshot', 'warn');
       });
       active.on('message_create', message => {
-        void emitMessage(message, current).catch(() => logger.error('WhatsApp Web message sync failed'));
+        if (current !== generation) return;
+        void track(emitMessage(message, current), 'whatsapp.message_event');
       });
       active.on('contact_changed', (_message, _oldId, newId) => {
         if (client !== active || current !== generation || !newId) return;
-        void active.getContactById(newId).then(emitContact).catch(() => {});
+        void track(active.getContactById(newId).then(emitContact), 'whatsapp.contact_changed', 'warn');
       });
       active.on('disconnected', reason => {
         if (client !== active || current !== generation) return;
@@ -284,14 +383,16 @@ export function createWhatsAppAdapter({
         online = false;
         if (reason === 'LOGOUT') {
           logger.warn('WhatsApp Web session was logged out; requesting a new pairing QR');
-          void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
-            if (current === generation) onStatus({ state: 'failed' });
+          void reconnect({ reauthenticate: true, previousClient: active }).catch(error => {
+            logFailure(logger, 'whatsapp.reconnect_after_logout', error, { account: slug });
+            if (current === generation) onStatus({ state: 'failed', error: publicErrorMessage(error) });
           });
         } else {
           onStatus({ state: 'connecting' });
           logger.warn(`WhatsApp Web disconnected (${String(reason || 'unknown')}); requesting a fresh pairing QR`);
-          void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
-            if (current === generation) onStatus({ state: 'failed' });
+          void reconnect({ reauthenticate: true, previousClient: active }).catch(error => {
+            logFailure(logger, 'whatsapp.reconnect_after_disconnect', error, { account: slug });
+            if (current === generation) onStatus({ state: 'failed', error: publicErrorMessage(error) });
           });
         }
       });
@@ -301,9 +402,11 @@ export function createWhatsAppAdapter({
       if (current === generation) {
         client = undefined;
         online = false;
-        logger.error(`WhatsApp Web startup failed: ${errorDetails(error)}`);
-        onStatus({ state: 'failed' });
-        scheduleReconnect(current, 'initialization failed');
+        const facts = connectionErrorFacts(error)
+        logFailure(logger, 'whatsapp.startup', error, { account: slug })
+        onStatus({ state: facts.retryable ? 'disconnected' : 'failed',
+          error: publicErrorMessage(error, 'WhatsApp could not start. Check app logs.') });
+        if (facts.retryable) scheduleReconnect(current, 'initialization failed', error);
       }
     }
   }
@@ -319,13 +422,23 @@ export function createWhatsAppAdapter({
     generation += 1;
     clearTimeout(retry);
     retry = undefined;
+    clearTimeout(snapshotRetryTimer);
+    snapshotRetryTimer = undefined;
     online = false;
     const active = client;
     client = undefined;
     pendingStop = (async () => {
-      await pendingReconnect;
-      await pendingStart;
-      await active?.destroy();
+      const pendingResults = await Promise.allSettled([pendingReconnect, pendingStart].filter(Boolean))
+      const pendingErrors = pendingResults.filter(result => result.status === 'rejected').map(result => result.reason)
+      let destroyError
+      try { await active?.destroy() } catch (error) {
+        destroyError = error;
+        logFailure(logger, 'whatsapp.browser_shutdown', error, { account: slug }, 'warn');
+      }
+      await Promise.allSettled([...tasks]);
+      const errors = [...pendingErrors, ...(destroyError ? [destroyError] : [])]
+      if (errors.length === 1) throw errors[0]
+      if (errors.length > 1) throw new AggregateError(errors, 'WhatsApp shutdown had multiple failures')
     })().finally(() => { pendingStop = undefined; });
     return pendingStop;
   }
@@ -353,8 +466,23 @@ export function createWhatsAppAdapter({
       return { about: typeof about === 'string' && about ? about : null };
     },
     async refreshSnapshot() {
+      if (forcedSnapshot) return forcedSnapshot
       const active = connectedClient();
-      return syncSnapshot(active, generation, true);
+      clearTimeout(snapshotRetryTimer)
+      snapshotRetryTimer = undefined
+      const current = generation
+      forcedSnapshot = (async () => {
+        try {
+          const result = await syncSnapshot(active, current, true)
+          snapshotAttempts = 0
+          onStatus({ state: 'connected' })
+          return result
+        } catch (error) {
+          scheduleSnapshotRetry(active, current, error)
+          throw error
+        }
+      })().finally(() => { forcedSnapshot = undefined })
+      return forcedSnapshot
     },
     async sendMessage(chatId, { text, media }) {
       const active = connectedClient();
@@ -373,7 +501,9 @@ export function createWhatsAppAdapter({
       if (typeof result === 'string' || !result?.gid) throw new Error('WhatsApp could not create the group.');
       const id = normalizeId(result.gid);
       let group;
-      try { group = await active.getChatById(result.gid._serialized); } catch { /* group may still exist */ }
+      try { group = await active.getChatById(result.gid._serialized); } catch (error) {
+        logFailure(logger, 'whatsapp.created_group_lookup', error, { account: slug }, 'warn');
+      }
       if (id.endsWith('@g.us')) onChats([{ id, name: group?.name || subject }]);
       const memberIds = new Set((group?.participants ?? []).map(({ id: memberId }) => normalizeId(memberId)));
       const responses = result.participants ?? {};

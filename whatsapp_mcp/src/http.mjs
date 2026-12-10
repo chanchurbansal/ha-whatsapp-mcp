@@ -1,4 +1,5 @@
 import { RequestError } from './accounts.mjs'
+import { logFailure } from './diagnostics.mjs'
 
 export function json(res, status, body, headers = {}) {
   res.writeHead(status, {
@@ -41,16 +42,20 @@ export function objectBody(value) {
   return value
 }
 
-export function onError(res, error, logger) {
+export function onError(res, error, logger, context = {}) {
   if (res.headersSent) {
+    logFailure(logger, 'http.response', error, context)
     res.end()
     return
   }
-  if (error instanceof RequestError) {
+  if (error instanceof RequestError && error.status < 500) {
     const headers = error.status === 401 ? { 'WWW-Authenticate': 'Bearer' } : {}
     if (error.status === 413) headers.Connection = 'close'
     return json(res, error.status, { error: error.message }, headers)
   }
-  logger.error('WhatsApp MCP request failed')
-  return json(res, 500, { error: 'Internal server error' })
+  logFailure(logger, 'http.request', error, context)
+  return json(res, error instanceof RequestError ? error.status : 500, {
+    error: error instanceof RequestError ? error.message : 'Internal server error',
+    ...(context.requestId ? { request_id: context.requestId } : {}),
+  })
 }
