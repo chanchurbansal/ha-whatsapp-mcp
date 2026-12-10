@@ -72,7 +72,7 @@ function parseUtcTimestamp(value) {
 }
 
 function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.15' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.16' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }

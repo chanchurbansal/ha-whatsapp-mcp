@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.16
+
+- Refresh the visible Chats list automatically every five seconds while the administration page is open, preserving its search, permission filter, and loaded pages.
+- Remove the manual Refresh chats button.
+
 ## 0.1.15
 
 - Replace account-wide allow-all and send toggles with block-by-default chat permissions: blocked by default, read-only, or read and send.

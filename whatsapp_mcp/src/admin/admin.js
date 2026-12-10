@@ -176,6 +176,50 @@ async function loadChats({ append = false } = {}) {
   }
 }
 
+async function refreshVisibleChats() {
+  if (!active || document.hidden) return
+  const list = el('chats')
+  if (list.getAttribute('aria-busy') === 'true') return
+
+  const request = ++chatsRequest
+  const slug = active.slug
+  const query = chatSearch.value.trim()
+  const permission = permissionFilter.value
+  const loadedCount = Math.max(nextOffset, 5)
+  const refreshed = []
+  const more = el('load-more')
+  let hasMore = false
+  let offset = 0
+  list.setAttribute('aria-busy', 'true')
+
+  try {
+    while (offset < loadedCount) {
+      const params = new URLSearchParams({ query, offset: String(offset), permission })
+      const page = await api(`/${slug}/chats?${params}`)
+      if (request !== chatsRequest || active?.slug !== slug) return
+      refreshed.push(...page.chats)
+      hasMore = page.hasMore
+      if (!page.chats.length) break
+      offset += page.chats.length
+    }
+    if (request !== chatsRequest || active?.slug !== slug) return
+    list.replaceChildren(...refreshed.map(chatRow))
+    nextOffset = refreshed.length
+    more.hidden = !hasMore
+    if (!nextOffset) {
+      const status = el('chat-list-status')
+      status.textContent = query ? 'No matching chats or contacts.' : 'Synced chats will appear here.'
+      status.hidden = false
+    } else {
+      el('chat-list-status').hidden = true
+    }
+  } catch (error) {
+    if (request === chatsRequest) showError(error)
+  } finally {
+    if (request === chatsRequest) list.setAttribute('aria-busy', 'false')
+  }
+}
+
 async function showDetails(chat) {
   const request = ++detailsRequest
   const panel = el('chat-details')
@@ -312,7 +356,6 @@ chatSearch.addEventListener('input', () => {
   searchTimer = setTimeout(() => loadChats(), 180)
 })
 permissionFilter.addEventListener('change', () => loadChats().catch(showError))
-el('refresh-chats').addEventListener('click', () => loadChats())
 el('load-more').addEventListener('click', () => loadChats({ append: true }))
 
 el('connector-origin').value = configuredHomeAssistantOrigin(window)
@@ -321,6 +364,7 @@ setInterval(async () => {
   try {
     await refresh()
     updateQr()
+    await refreshVisibleChats()
   } catch (error) {
     showError(error)
   }
