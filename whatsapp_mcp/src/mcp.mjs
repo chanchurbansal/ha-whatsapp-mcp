@@ -90,7 +90,7 @@ function parseUtcTimestamp(value) {
 }
 
 function createServer(account, logger, { canSend = true, canCreateGroup = true } = {}) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '1.0.6' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '1.0.7' })
   const { store } = account
   const registerTool = (name, options, handler) => registerSafeTool(server, account, logger, name, options, handler)
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }

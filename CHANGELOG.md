@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.7
+
+- Fix a syntax error in structured diagnostic frame logging that prevented the app from starting.
+
 ## 1.0.6
 
 - Add structured, redacted failure logs with request references across HTTP, MCP, WhatsApp, OAuth, storage, and Home Assistant bridge operations.

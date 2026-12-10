@@ -79,7 +79,7 @@ export function logFailure(logger, operation, error, context = {}, level = 'erro
     ...(error?.dependency ? { dependency: error.dependency } : {}),
     ...(error?.message ? { message: diagnosticText(error.message) } : {}),
     ...(error?.stack ? { frames: error.stack.split('\n').slice(1).filter(line => /^\s+at\s/.test(line))
-      .slice(0, 2).map(line => diagnosticText(line, 300)) : []),
+      .slice(0, 2).map(line => diagnosticText(line, 300)) } : {}),
     ...(error?.cause ? { causes: errorChain(error.cause) } : {}),
   }
   const write = logger?.[level] ?? logger?.error
