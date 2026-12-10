@@ -1,6 +1,6 @@
 # WhatsApp MCP for Home Assistant
 
-This Home Assistant App links WhatsApp accounts and exposes each account to MCP clients over its own Streamable HTTP endpoint. The app uses Baileys, an unofficial WhatsApp linked-device library. Message history and contacts depend on what WhatsApp sends to the linked device. Linking and sync can change as WhatsApp updates its service.
+This Home Assistant App links WhatsApp accounts and exposes each account to MCP clients over its own Streamable HTTP endpoint. Version 1.0 uses whatsapp-web.js to run WhatsApp Web in a headless Chromium browser. It is an unofficial linked-device client; message history and contact details depend on what WhatsApp Web provides to the linked device. WhatsApp can change its web client at any time.
 
 ## Install on Home Assistant OS
 
@@ -14,7 +14,7 @@ To add the repository manually, go to **Settings → Apps → Install app → �
 
 After installation, select **Start → Open Web UI**. Add an account and scan the QR code from **Linked devices** in WhatsApp on your phone.
 
-If the phone revokes a linked session, this version shows the old slot as logged out. To pair again, create a new slot under a different name and update the MCP client endpoint and token.
+After updating from version 0.x, each account needs to be paired again once because Baileys sessions cannot be reused by the browser-backed client. The existing account slot, settings, permissions, messages, and MCP token are retained while you pair it. If WhatsApp later revokes a linked session, create a new account slot under a different name and update the MCP client endpoint and token.
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
 
@@ -29,7 +29,7 @@ For an account named `CBPersonal`, use `/mcp/whatsapp/cbpersonal` and the accoun
 
 For ChatGPT on Home Assistant OS, use the **WhatsApp MCP Bridge** in this repository. Home Assistant serves the webhook over its existing Internet URL and handles administrator sign-in. The bridge forwards only the configured WhatsApp account paths to the app. The client receives a WhatsApp-scoped OAuth token.
 
-1. Install or update WhatsApp MCP to **0.1.10** or later. Keep port 8098 unpublished on the host. Uninstalling the app removes its stored WhatsApp sessions and settings.
+1. Install or update WhatsApp MCP to **1.0.0** or later. Keep port 8098 unpublished on the host. Uninstalling the app removes its stored WhatsApp sessions and settings.
 2. Start the app. It installs or updates the WhatsApp MCP Bridge integration, creates its Home Assistant entry, and keeps the registered account webhooks in sync as accounts are added. On the first install or bridge update, Home Assistant shows a restart notification. Restart Home Assistant once so Core can load the integration. The app then completes bridge setup automatically. No custom component copy or YAML edit is needed.
 3. In **WhatsApp MCP → Connect ChatGPT**, confirm the prefilled HTTPS Internet URL and choose **Enable OAuth**. If you previously used a secret link or approval code, enable OAuth and update the URL in ChatGPT.
 4. Use the displayed `https://<your-ha-host>/api/webhook/whatsapp_mcp_<account>` URL in ChatGPT. Select **OAuth** with dynamic client registration and complete the Home Assistant sign-in. Refresh or scan the tools. [ChatGPT connector setup](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
@@ -49,7 +49,7 @@ OAuth grants read access to permitted chats. A client that requests the optional
 
 Every account blocks chats by default. Set an individual chat to **Read only** or **Read and send** to grant access. The Chats list can filter by account default, read-only, or read-and-send permission. Group creation remains an account-level setting; participants must also have chat access. Chat permissions govern MCP access to the linked account and do not change WhatsApp's own blocking settings.
 
-WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete. The app uses a saved address-book name when Baileys provides one; Baileys may omit phonebook names and provide only the contact's WhatsApp profile name, which is then used as the display fallback.
+WhatsApp can identify the same contact by a phone-number ID and a linked ID. A rule applies to both once their mapping syncs. Block by default keeps unknown IDs inaccessible while sync is incomplete. The app prefers the saved address-book name provided by WhatsApp Web, then falls back to the contact's WhatsApp profile name. Contact names may take a short time to appear after initial pairing while WhatsApp Web syncs the account.
 
 | Tool | What it does |
 | --- | --- |
@@ -89,11 +89,11 @@ The feed filters by first-persisted time and rechecks chat permissions on each p
 
 ## Develop locally
 
-Requires Node.js 24 or later and npm.
+Requires Node.js 24 or later, npm, and a local Chromium installation for running the WhatsApp adapter.
 
 ```sh
 cd whatsapp_mcp
-npm ci
+npm install
 npm test
 DATA_DIR=./data npm start
 ```

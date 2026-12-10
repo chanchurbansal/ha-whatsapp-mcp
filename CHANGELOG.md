@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+- Replace the Baileys socket client with whatsapp-web.js running in headless Chromium; account slots must be paired again after upgrading from 0.x, while account settings, permissions, stored messages, and MCP tokens are retained.
+- Read saved address-book names from WhatsApp Web and retain the WhatsApp profile name as a separate fallback.
+- Normalize WhatsApp Web `@c.us` contact IDs to the existing `@s.whatsapp.net` storage format.
+- Bundle Chromium and FFmpeg in the app image for WhatsApp Web session and media support.
+
 ## 0.1.18
 
 - Store an address-book name separately from the WhatsApp profile name when the adapter provides it; preserve that priority across later profile-only updates.

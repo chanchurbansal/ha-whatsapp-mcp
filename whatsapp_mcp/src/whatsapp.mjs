@@ -1,48 +1,85 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { openWhatsAppAuth } from './whatsapp-auth.mjs';
 
-// Protocol traces can contain QR secrets, message bodies, and phone numbers.
-const protocolLogger = {
-  level: 'silent',
-  child: () => protocolLogger,
-  trace() {},
-  debug() {},
-  info() {},
-  warn() {},
-  error() {},
-  fatal() {},
-};
+const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt']);
 
-const mediaTypes = ['image', 'video', 'audio', 'document', 'sticker'];
+function serialized(value) {
+  if (typeof value === 'string') return value;
+  return value?._serialized ?? value?.id?._serialized ?? '';
+}
 
-function describeContent(message) {
-  if (!message) return null;
-  if (message.documentWithCaptionMessage) {
-    return describeContent(message.documentWithCaptionMessage.message);
-  }
-  if (message.ephemeralMessage || message.viewOnceMessage || message.viewOnceMessageV2
-    || message.viewOnceMessageV2Extension || message.extendedTextMessage?.contextInfo?.expiration) {
-    return null;
-  }
-  const text = message.conversation ?? message.extendedTextMessage?.text;
-  if (typeof text === 'string') return { text };
-  for (const type of mediaTypes) {
-    const media = message[type + 'Message'];
-    if (media && !media.viewOnce && !media.contextInfo?.expiration) {
-      return { text: media.caption ?? '', mediaType: type };
-    }
-  }
-  return null;
+function normalizeId(value) {
+  return serialized(value).replace(/@c\.us$/, '@s.whatsapp.net');
+}
+
+function webId(value) {
+  return normalizeId(value).replace(/@s\.whatsapp\.net$/, '@c.us');
+}
+
+function isPerson(id) {
+  return /@(?:lid|s\.whatsapp\.net)$/.test(id);
+}
+
+function isChat(id) {
+  return isPerson(id) || id.endsWith('@g.us');
+}
+
+function unixMillis(value) {
+  const seconds = Number(value);
+  const timestamp = seconds * 1000;
+  return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : null;
+}
+
+function toContact(contact) {
+  const id = normalizeId(contact?.id);
+  if (!isPerson(id)) return null;
+  const name = contact.pushname || contact.verifiedName || null;
+  const savedName = contact.name || contact.shortName || null;
+  return { id, name, savedName };
+}
+
+function toChat(chat, fallbackName) {
+  const id = normalizeId(chat?.id);
+  if (!isChat(id)) return null;
+  const lastActivity = unixMillis(chat.timestamp ?? chat.lastMessage?.timestamp);
+  return {
+    id,
+    name: chat.name || fallbackName || null,
+    ...(lastActivity ? { lastActivity } : {}),
+  };
+}
+
+function toMessage(message, selfId) {
+  if (!message?.id || message.isEphemeral || message.isViewOnce) return null;
+  const id = message.id.id ?? String(message.id._serialized ?? '').split('_').at(-1);
+  if (typeof id !== 'string' || !id) return null;
+  const from = normalizeId(message.from);
+  const to = normalizeId(message.to);
+  const chatId = from.endsWith('@g.us') ? from : message.fromMe ? to : from;
+  if (!isChat(chatId)) return null;
+  const timestamp = unixMillis(message.timestamp);
+  if (!timestamp) return null;
+  const type = mediaTypes.has(message.type) ? message.type : null;
+  if (!type && typeof message.body !== 'string') return null;
+  const senderId = message.author ? normalizeId(message.author)
+    : message.fromMe ? selfId : from;
+  return {
+    id,
+    chatId,
+    senderId: isPerson(senderId) ? senderId : chatId,
+    timestamp,
+    fromMe: Boolean(message.fromMe),
+    text: typeof message.body === 'string' ? message.body : '',
+    ...(type ? { mediaType: type === 'ptt' ? 'audio' : type } : {}),
+  };
 }
 
 export function createWhatsAppAdapter({
   sessionDir, onStatus, onChats, onContacts, onMessages, onAliases, logger = console,
-  loadLibrary = () => import('baileys'),
+  loadLibrary = () => import('whatsapp-web.js'),
 }) {
   let library;
-  let auth;
-  let socket;
+  let client;
   let pendingStart;
   let pendingStop;
   let retry;
@@ -51,172 +88,150 @@ export function createWhatsAppAdapter({
   let online = false;
   let requiresRelink = false;
 
-  async function stop() {
-    if (pendingStop) return pendingStop;
-    generation += 1;
-    clearTimeout(retry);
-    retry = undefined;
+  function connectedClient() {
+    if (!client || !online) throw new Error('WhatsApp account is disconnected.');
+    return client;
+  }
+
+  function scheduleReconnect(current, reason) {
+    if (current !== generation || requiresRelink || retry) return;
     online = false;
-    const active = socket;
-    socket = undefined;
-    pendingStop = (async () => {
+    onStatus({ state: 'disconnected' });
+    const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempts++, 6));
+    logger.warn(`WhatsApp Web disconnected; reconnecting in ${delay}ms (${String(reason || 'unknown')})`);
+    retry = setTimeout(() => {
+      retry = undefined;
+      beginConnect();
+    }, delay);
+    retry.unref();
+  }
+
+  async function emitContact(contact) {
+    const value = toContact(contact);
+    if (!value) return;
+    onContacts([value]);
+
+    const id = normalizeId(contact.id);
+    const number = typeof contact.number === 'string' ? contact.number.replace(/\D/g, '') : '';
+    if (id.endsWith('@lid') && number) {
+      onAliases([{ lid: id, pn: `${number}@s.whatsapp.net` }]);
+    }
+  }
+
+  async function emitChat(chat) {
+    const id = normalizeId(chat?.id);
+    if (!isChat(id)) return;
+    let contact;
+    if (!id.endsWith('@g.us') && typeof chat.getContact === 'function') {
       try {
-        await pendingStart;
-        await active?.end(undefined);
-      } finally {
-        auth?.close();
-        auth = undefined;
-      }
-    })().finally(() => { pendingStop = undefined; });
-    return pendingStop;
-  }
-
-  function jid(value) {
-    if (typeof value !== 'string') return '';
-    return library.jidNormalizedUser(value).replace(/@hosted$/, '@s.whatsapp.net')
-      .replace(/@hosted\.lid$/, '@lid');
-  }
-
-  function person(id) {
-    return /@(?:lid|s\.whatsapp\.net)$/.test(id);
-  }
-
-  function chat(id) {
-    return person(id) || id.endsWith('@g.us');
-  }
-
-  function emitAliases(pairs) {
-    const mappings = [];
-    for (const [first, second] of pairs) {
-      const left = jid(first);
-      const right = jid(second);
-      if (left.endsWith('@lid') && right.endsWith('@s.whatsapp.net')) {
-        mappings.push({ lid: left, pn: right });
-      } else if (right.endsWith('@lid') && left.endsWith('@s.whatsapp.net')) {
-        mappings.push({ lid: right, pn: left });
+        contact = await chat.getContact();
+        await emitContact(contact);
+      } catch {
+        // Keep the chat visible even when WhatsApp Web cannot resolve its contact model.
       }
     }
-    if (mappings.length) onAliases(mappings);
+    const value = toChat(chat, contact?.name || contact?.shortName || contact?.pushname);
+    if (value) onChats([value]);
   }
 
-  function emitContacts(contacts) {
-    emitAliases(contacts.flatMap(({ id, lid, phoneNumber }) => [[id, phoneNumber], [id, lid]]));
-    const normalized = contacts.flatMap(({ id, name, verifiedName, notify }) => {
-      const contactId = jid(id);
-      return person(contactId) ? [{ id: contactId, name: notify || verifiedName, savedName: name }] : [];
-    });
-    if (normalized.length) onContacts(normalized);
-  }
-
-  function emitChats(chats) {
-    const normalized = chats.flatMap(({ id, name, subject, displayName, conversationTimestamp, lastMessageRecvTimestamp }) => {
-      const chatId = jid(id);
-      if (!chat(chatId)) return [];
-      const lastActivity = Number(conversationTimestamp ?? lastMessageRecvTimestamp) * 1000;
-      return [{ id: chatId, name: subject || name || displayName,
-        ...(Number.isSafeInteger(lastActivity) && lastActivity > 0 ? { lastActivity } : {}) }];
-    });
-    if (normalized.length) onChats(normalized);
-  }
-
-  function emitMessages(messages) {
-    const aliases = [];
-    const results = [];
-    for (const { key, message, messageTimestamp } of messages) {
-      if (!key?.id) continue;
-      const chatId = jid(key.remoteJid);
-      if (!chat(chatId)) continue;
-      aliases.push([key.remoteJid, key.remoteJidAlt], [key.participant, key.participantAlt]);
-      const content = describeContent(message);
-      if (!content) continue;
-      const timestamp = Number(messageTimestamp) * 1000;
-      if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
-      const senderId = jid(key.participant || (key.fromMe ? socket?.user?.id : chatId));
-      results.push({ id: key.id, chatId, senderId, timestamp, fromMe: Boolean(key.fromMe), ...content });
+  async function emitMessage(message, current) {
+    if (current !== generation) return;
+    const selfId = normalizeId(client?.info?.wid);
+    const value = toMessage(message, selfId);
+    if (!value) return;
+    onMessages([value]);
+    try {
+      const chat = await message.getChat();
+      if (current === generation) await emitChat(chat);
+    } catch {
+      onChats([{ id: value.chatId }]);
     }
-    emitAliases(aliases);
-    if (results.length) {
-      emitChats(results.map(({ chatId }) => ({ id: chatId })));
-      onMessages(results);
+    if (message.author) {
+      try { await emitContact(await client.getContactById(webId(message.author))); } catch { /* optional metadata */ }
     }
   }
 
-  async function connect(currentGeneration) {
+  async function syncSnapshot(active, current) {
+    const [contacts, chats] = await Promise.all([active.getContacts(), active.getChats()]);
+    if (current !== generation || client !== active) return;
+    for (const contact of contacts) await emitContact(contact);
+    for (const chat of chats) await emitChat(chat);
+    logger.info(`WhatsApp Web synced ${chats.length} chat(s) and ${contacts.length} contact(s)`);
+  }
+
+  async function connect(current) {
     onStatus({ state: 'connecting' });
     try {
       library ??= await loadLibrary();
       await mkdir(sessionDir, { recursive: true, mode: 0o700 });
-      if (currentGeneration !== generation) return;
-      auth ??= openWhatsAppAuth(join(sessionDir, 'credentials.sqlite3'), library);
-      const active = library.makeWASocket({
-        auth: auth.state,
-        // WhatsApp closes the desktop-profile handshake before issuing a pairing QR.
-        browser: library.Browsers.ubuntu('Chrome'),
-        logger: protocolLogger,
-        markOnlineOnConnect: false,
-        syncFullHistory: true,
-        shouldSyncHistoryMessage: ({ syncType }) => library.PROCESSABLE_HISTORY_TYPES.includes(syncType),
+      if (current !== generation) return;
+      const active = new library.Client({
+        authStrategy: new library.LocalAuth({
+          clientId: 'whatsapp',
+          dataPath: join(sessionDir, 'webjs-auth'),
+        }),
+        puppeteer: {
+          headless: true,
+          ...(process.env.PUPPETEER_EXECUTABLE_PATH
+            ? { executablePath: process.env.PUPPETEER_EXECUTABLE_PATH }
+            : {}),
+          args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+        },
+        takeoverOnConflict: true,
+        takeoverTimeoutMs: 10_000,
       });
-      socket = active;
-      const listen = (event, handler) => active.ev.on(event, (value) => {
-        if (socket !== active || generation !== currentGeneration) return;
-        try {
-          handler(value);
-        } catch {
-          logger.error(`WhatsApp adapter could not process ${event}`);
-          onStatus({ state: 'failed' });
-          void stop().catch(() => logger.error('WhatsApp adapter shutdown failed'));
-        }
-      });
+      client = active;
 
-      listen('creds.update', (update) => {
-        auth.saveCreds(update);
-        if (update.me) emitAliases([[update.me.id, update.me.lid], [update.me.lid, update.me.phoneNumber]]);
+      active.on('qr', qr => {
+        if (client === active && current === generation) onStatus({ state: 'pairing', qr });
       });
-      listen('lid-mapping.update', ({ lid, pn }) => emitAliases([[lid, pn]]));
-      listen('messaging-history.set', ({ chats, contacts, messages, lidPnMappings = [] }) => {
-        emitAliases(lidPnMappings.map(({ lid, pn }) => [lid, pn]));
-        emitContacts(contacts);
-        emitChats(chats);
-        emitMessages(messages);
+      active.on('authenticated', () => {
+        if (client === active && current === generation) onStatus({ state: 'connecting' });
       });
-      for (const event of ['chats.upsert', 'chats.update', 'groups.upsert', 'groups.update']) {
-        listen(event, emitChats);
-      }
-      for (const event of ['contacts.upsert', 'contacts.update']) listen(event, emitContacts);
-      listen('messages.upsert', ({ messages }) => emitMessages(messages));
-
-      listen('connection.update', ({ connection, qr, lastDisconnect }) => {
-        if (qr) onStatus({ state: 'pairing', qr });
-        if (connection === 'open') {
-          attempts = 0;
-          online = true;
-          onStatus({ state: 'connected' });
-        }
-        if (connection !== 'close') return;
+      active.on('auth_failure', () => {
+        if (client !== active || current !== generation) return;
         online = false;
-        socket = undefined;
-        const code = lastDisconnect?.error?.output?.statusCode;
-        const reason = library.DisconnectReason;
-        if ([reason.loggedOut, reason.forbidden, reason.multideviceMismatch, reason.badSession].includes(code)) {
+        requiresRelink = true;
+        onStatus({ state: 'logged_out' });
+        logger.error('WhatsApp Web authentication failed; create a new account slot to pair again');
+      });
+      active.on('ready', () => {
+        if (client !== active || current !== generation) return;
+        attempts = 0;
+        online = true;
+        onStatus({ state: 'connected' });
+        void syncSnapshot(active, current).catch(() => {
+          logger.error('WhatsApp Web chat and contact sync failed');
+        });
+      });
+      active.on('message_create', message => {
+        void emitMessage(message, current).catch(() => logger.error('WhatsApp Web message sync failed'));
+      });
+      active.on('contact_changed', (_message, _oldId, newId) => {
+        if (client !== active || current !== generation || !newId) return;
+        void active.getContactById(newId).then(emitContact).catch(() => {});
+      });
+      active.on('disconnected', reason => {
+        if (client !== active || current !== generation) return;
+        client = undefined;
+        online = false;
+        if (reason === 'LOGOUT') {
           requiresRelink = true;
           onStatus({ state: 'logged_out' });
-        } else if (code === reason.connectionReplaced) {
-          onStatus({ state: 'disconnected' });
+          logger.warn('WhatsApp Web session was logged out; create a new account slot to pair again');
         } else {
-          onStatus({ state: 'disconnected' });
-          const delay = code === reason.restartRequired ? 0 : Math.min(60_000, 1000 * 2 ** Math.min(attempts++, 6));
-          retry = setTimeout(() => {
-            retry = undefined;
-            beginConnect();
-          }, delay);
-          retry.unref();
+          scheduleReconnect(current, reason);
         }
       });
+
+      await active.initialize();
     } catch {
-      if (currentGeneration === generation) {
-        logger.error('WhatsApp adapter connection setup failed');
+      if (current === generation) {
+        client = undefined;
+        online = false;
+        logger.error('WhatsApp Web browser startup failed; check Chromium installation and app logs');
         onStatus({ state: 'failed' });
+        scheduleReconnect(current, 'initialization failed');
       }
     }
   }
@@ -227,63 +242,74 @@ export function createWhatsAppAdapter({
     return pendingStart;
   }
 
-  function connectedSocket() {
-    if (!socket || !online) throw new Error('WhatsApp account is disconnected.');
-    return socket;
+  async function stop() {
+    if (pendingStop) return pendingStop;
+    generation += 1;
+    clearTimeout(retry);
+    retry = undefined;
+    online = false;
+    const active = client;
+    client = undefined;
+    pendingStop = (async () => {
+      await pendingStart;
+      await active?.destroy();
+    })().finally(() => { pendingStop = undefined; });
+    return pendingStop;
   }
 
   return {
     async start() {
       if (pendingStop) await pendingStop;
-      if (socket || retry || requiresRelink) return;
+      if (client || retry || requiresRelink) return;
       await beginConnect();
     },
     stop,
     async chatDetails(chatId) {
-      const active = connectedSocket();
-      if (chatId.endsWith('@g.us')) {
-        const group = await active.groupMetadata(chatId);
-        emitAliases(group.participants.map(({ id, lid, phoneNumber }) => [lid ?? id, phoneNumber ?? id]));
+      const active = connectedClient();
+      const target = await active.getChatById(webId(chatId));
+      if (target?.isGroup) {
         return {
-          name: group.subject ?? null,
-          description: group.desc ?? null,
-          members: group.participants.map(member => jid(member.id)).filter(person),
+          name: target.name ?? null,
+          description: target.description ?? null,
+          members: (target.participants ?? []).map(({ id }) => normalizeId(id)).filter(isPerson),
         };
       }
-      const result = await active.fetchStatus(chatId);
-      const status = result?.[0]?.status?.status;
-      return { about: typeof status === 'string' && status ? status : null };
+      const contact = await target.getContact();
+      const about = await contact.getAbout();
+      return { about: typeof about === 'string' && about ? about : null };
     },
     async sendMessage(chatId, { text, media }) {
-      const active = connectedSocket();
+      const active = connectedClient();
+      const target = webId(chatId);
       const content = media
-        ? {
-          [media.type]: media.data,
-          mimetype: media.mimeType,
-          jpegThumbnail: null,
-          ...(text ? { caption: text } : {}),
-        }
-        : { text, linkPreview: null };
-      const sent = await active.sendMessage(chatId, content);
-      if (!sent?.key?.id) throw new Error('WhatsApp did not confirm the send.');
-      return { id: sent.key.id };
+        ? new library.MessageMedia(media.mimeType, Buffer.from(media.data).toString('base64'))
+        : text;
+      const sent = await active.sendMessage(target, content, media && text ? { caption: text } : undefined);
+      const id = sent?.id?.id ?? sent?.id?._serialized;
+      if (!id) throw new Error('WhatsApp did not confirm the send.');
+      return { id };
     },
     async createGroup(subject, participantIds) {
-      const active = connectedSocket();
-      const group = await active.groupCreate(subject, participantIds);
-      emitChats([{ id: group.id, name: group.subject || subject }]);
-      // Creation can return candidates that did not join. Check actual membership separately.
-      let members = [];
-      try {
-        const metadata = await active.groupMetadata(group.id);
-        members = metadata.participants;
-      } catch {
-        // The group exists even if its membership cannot be verified.
-      }
-      const memberIds = new Set(members.flatMap(({ id, lid, phoneNumber }) => [id, lid, phoneNumber].map(jid)));
+      const active = connectedClient();
+      const result = await active.createGroup(subject, participantIds.map(webId));
+      if (typeof result === 'string' || !result?.gid) throw new Error('WhatsApp could not create the group.');
+      const id = normalizeId(result.gid);
+      let group;
+      try { group = await active.getChatById(result.gid._serialized); } catch { /* group may still exist */ }
+      if (id.endsWith('@g.us')) onChats([{ id, name: group?.name || subject }]);
+      const memberIds = new Set((group?.participants ?? []).map(({ id: memberId }) => normalizeId(memberId)));
+      const responses = result.participants ?? {};
       return {
-        id: group.id,
-        participants: participantIds.map((id) => ({ id, status: memberIds.has(jid(id)) ? 'added' : 'unconfirmed' })),
+        id,
+        participants: participantIds.map(participantId => {
+          const normalized = normalizeId(participantId);
+          const response = responses[webId(participantId)];
+          const code = typeof response === 'number' ? response : response?.statusCode ?? response?.code;
+          return {
+            id: participantId,
+            status: memberIds.has(normalized) || code === 200 ? 'added' : 'unconfirmed',
+          };
+        }),
       };
     },
   };

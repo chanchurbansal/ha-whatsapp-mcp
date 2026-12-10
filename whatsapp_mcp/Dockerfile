@@ -1,8 +1,13 @@
 FROM node:24-bookworm-slim
 
 WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends chromium ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+ENV PUPPETEER_SKIP_DOWNLOAD=true \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+RUN npm install --omit=dev
 COPY src ./src
 COPY bridge_component ./custom_components/whatsapp_mcp_bridge
 
