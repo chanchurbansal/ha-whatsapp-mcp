@@ -17,6 +17,11 @@ const pageInput = {
   limit: z.number().int().min(1).max(100).default(50),
   offset: z.number().int().min(0).max(1_000_000).default(0),
 }
+const incomingMessageInput = {
+  since: z.string().max(40).optional(),
+  cursor: z.string().max(512).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+}
 const chatIdSchema = z.string().refine(isChatId, 'Expected a WhatsApp chat ID')
 const participantSchema = z.string().refine(isParticipantId, 'Expected a WhatsApp contact ID')
 const mediaSchema = z.object({
@@ -52,8 +57,18 @@ function decodeMedia(media) {
   return { type: media.type, mimeType: media.mimeType, data }
 }
 
+function parseUtcTimestamp(value) {
+  if (typeof value !== 'string'
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)) return undefined
+  const timestamp = Date.parse(value)
+  if (!Number.isSafeInteger(timestamp) || new Date(timestamp).toISOString().slice(0, 19) !== value.slice(0, 19)) {
+    return undefined
+  }
+  return timestamp
+}
+
 function createServer(account, logger, readOnlyConnector) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.9' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '0.1.14' })
   const { store } = account
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -65,6 +80,40 @@ function createServer(account, logger, readOnlyConnector) {
   }, page => success({ chats: store.listChats(page, account.defaultPolicy).map(chat => ({
     ...chat, type: chat.id.endsWith('@g.us') ? 'group' : 'person', phoneNumber: phoneNumber(chat.id),
   })) }))
+
+  server.registerTool('list_incoming_messages', {
+    description: 'Drain newly persisted messages from permitted WhatsApp chats in ingestion order. Includes incoming and outgoing messages, with a resumable opaque cursor; the original message time must be within the last two hours.',
+    inputSchema: incomingMessageInput,
+    annotations: readOnly,
+  }, ({ since, cursor, limit }) => {
+    if (since !== undefined && cursor !== undefined) return failure('Provide either since or cursor, not both')
+    let checkpoint
+    if (cursor !== undefined) {
+      try { checkpoint = store.decodeMessageCursor(cursor) } catch { return failure('Invalid cursor') }
+    } else {
+      const sinceMs = parseUtcTimestamp(since)
+      if (sinceMs === undefined) return failure('Provide since as a UTC RFC 3339 timestamp ending in Z, or provide a cursor')
+      checkpoint = { position: 0, since: sinceMs }
+    }
+
+    const page = store.listIncomingMessages({
+      position: checkpoint.position,
+      since: checkpoint.since,
+      limit,
+      now: Date.now(),
+      defaultPolicy: account.defaultPolicy,
+    })
+    const messages = page.messages.map(({ position, sender_id, first_seen_at, ...message }) => ({
+      ...message,
+      sender_id: sender_id && allowed(account, sender_id) ? sender_id : null,
+      first_seen_at: new Date(first_seen_at).toISOString(),
+    }))
+    return success({
+      messages,
+      next_cursor: store.encodeMessageCursor(page.position, checkpoint.since),
+      has_more: page.hasMore,
+    })
+  })
 
   server.registerTool('get_chat_details', {
     description: 'Look up a permitted contact’s phone number and WhatsApp About, or a group’s name, description, and permitted members. Live profile details depend on WhatsApp availability and privacy settings.',

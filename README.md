@@ -57,10 +57,35 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
+| `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
 | `send_message` | Send Unicode text, including emoji, or an image or video with an optional caption. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
 | `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Under block-by-default, explicitly allow the new group before sending to it or reading it. |
 
 The media formats supported by the send tool are JPEG, PNG, WebP, MP4, and 3GPP. The read tool returns text, captions, and basic media metadata from synced messages.
+
+### Drain and resume the message feed
+
+On the first call, provide `since` as a UTC RFC 3339 timestamp ending in `Z`; then save every returned cursor and pass it on the next call. Drain while `has_more` is true. Keep the cursor even when a page is empty or `has_more` is false so the next poll can find new arrivals without rescanning older messages.
+
+```js
+let cursor = loadSavedCursor()
+let since = cursor ? undefined : new Date(Date.now() - 60 * 60 * 1000).toISOString()
+let hasMore = true
+
+while (hasMore) {
+  const page = await mcp.callTool({
+    name: 'list_incoming_messages',
+    arguments: cursor ? { cursor, limit: 100 } : { since, limit: 100 },
+  })
+  for (const message of page.messages) consumeOrDeduplicate(message.message_id, message)
+  cursor = page.next_cursor
+  saveCursor(cursor)
+  since = undefined
+  hasMore = page.has_more
+}
+```
+
+The feed filters by first-persisted time and rechecks chat permissions on each page. It returns only messages whose original WhatsApp timestamp is within two hours of the request. Cursors are account-specific and become invalid if that account’s stored data is reset. Existing stored history remains available through `read_messages`, but pre-migration records are not silently backfilled into this feed.
 
 ## Develop locally
 

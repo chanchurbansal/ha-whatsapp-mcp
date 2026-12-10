@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -66,15 +66,48 @@ export function openAccountStore(accountDir) {
     CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, name TEXT, lastActivity INTEGER);
     CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE IF NOT EXISTS messages (
+      ingestion_seq INTEGER PRIMARY KEY AUTOINCREMENT,
       chatId TEXT NOT NULL, id TEXT NOT NULL, senderId TEXT, text TEXT,
       timestamp INTEGER NOT NULL, fromMe INTEGER NOT NULL, mediaType TEXT,
-      PRIMARY KEY (chatId, id)
+      firstSeenAt INTEGER,
+      UNIQUE (chatId, id)
     );
-    CREATE INDEX IF NOT EXISTS messages_by_chat_time ON messages (chatId, timestamp DESC, id);
     CREATE TABLE IF NOT EXISTS chat_policy (id TEXT PRIMARY KEY, policy TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS aliases (lid TEXT PRIMARY KEY, pn TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS aliases_by_pn ON aliases (pn);
   `)
+
+  const messageColumns = db.prepare('PRAGMA table_info(messages)').all()
+  if (!messageColumns.some(column => column.name === 'ingestion_seq')) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE messages RENAME TO messages_legacy;
+      CREATE TABLE messages (
+        ingestion_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        chatId TEXT NOT NULL, id TEXT NOT NULL, senderId TEXT, text TEXT,
+        timestamp INTEGER NOT NULL, fromMe INTEGER NOT NULL, mediaType TEXT,
+        firstSeenAt INTEGER,
+        UNIQUE (chatId, id)
+      );
+      INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt)
+        SELECT chatId, id, senderId, text, timestamp, fromMe, mediaType, NULL
+        FROM messages_legacy ORDER BY rowid;
+      DROP TABLE messages_legacy;
+      COMMIT;
+    `)
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS messages_by_chat_time ON messages (chatId, timestamp DESC, id);
+    CREATE INDEX IF NOT EXISTS messages_by_ingestion ON messages (ingestion_seq);
+    CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `)
+
+  let cursorSecret = db.prepare('SELECT value FROM store_meta WHERE key = ?').get('message_cursor_secret')?.value
+  if (!cursorSecret) {
+    cursorSecret = randomBytes(32).toString('base64url')
+    db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?)').run('message_cursor_secret', cursorSecret)
+  }
+  const cursorKey = Buffer.from(cursorSecret, 'base64url')
 
   if (!db.prepare('PRAGMA table_info(chats)').all().some(column => column.name === 'lastActivity')) {
     db.exec('ALTER TABLE chats ADD COLUMN lastActivity INTEGER')
@@ -94,8 +127,8 @@ export function openAccountStore(accountDir) {
     ON CONFLICT (id) DO UPDATE SET name = coalesce(excluded.name, contacts.name)
   `)
   const putMessage = db.prepare(`
-    INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (chatId, id) DO UPDATE SET
       senderId = coalesce(excluded.senderId, messages.senderId),
       text = coalesce(excluded.text, messages.text),
@@ -130,10 +163,18 @@ export function openAccountStore(accountDir) {
     // Filter before pagination, so neither the results nor page boundaries reveal blocked rows.
     const sql = `
       WITH canonical_rows AS (
-        SELECT coalesce(aliases.pn, source.id) AS id, coalesce(max(source.name), (
-          SELECT max(name) FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
-          OR contacts.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id))
-        )) AS name
+        SELECT coalesce(aliases.pn, source.id) AS id, coalesce(
+          CASE WHEN coalesce(aliases.pn, source.id) LIKE '%@g.us' THEN
+            max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END)
+          END, (
+          SELECT name FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
+          ORDER BY contacts.id LIMIT 1
+        ), (
+          SELECT name FROM contacts WHERE contacts.id IN (
+            SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id)
+          ) ORDER BY contacts.id LIMIT 1
+        ), max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END),
+          max(source.name)) AS name
         FROM (${source}) AS source LEFT JOIN aliases ON aliases.lid = source.id
         GROUP BY coalesce(aliases.pn, source.id)
       ),
@@ -182,12 +223,15 @@ export function openAccountStore(accountDir) {
     saveContacts: items => applyBatch(db, items, ({ id, name }) => {
       if (isParticipantId(id)) putContact.run(id, name ?? null)
     }),
-    saveMessages: items => applyBatch(db, items, message => {
-      if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
-      putChat.run(message.chatId, null, null)
-      putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
-        message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null)
-    }),
+    saveMessages: items => {
+      const firstSeenAt = Date.now()
+      applyBatch(db, items, message => {
+        if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
+        putChat.run(message.chatId, null, null)
+        putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
+          message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null, firstSeenAt)
+      })
+    },
     saveAliases: items => applyBatch(db, items, ({ lid, pn }) => {
       if (isParticipantId(lid) && lid.endsWith('@lid') && isParticipantId(pn) && pn.endsWith('@s.whatsapp.net')) {
         putAlias.run(lid, pn)
@@ -222,6 +266,67 @@ export function openAccountStore(accountDir) {
         ORDER BY timestamp DESC, id LIMIT ? OFFSET ?
       `).all(key, key, key, query, limit, offset)
       return rows.map(row => ({ ...row, fromMe: Boolean(row.fromMe) }))
+    },
+    encodeMessageCursor(position, since) {
+      const payload = Buffer.from(JSON.stringify({ v: 1, position, since })).toString('base64url')
+      const signature = createHmac('sha256', cursorKey).update(payload).digest('base64url')
+      return `${payload}.${signature}`
+    },
+    decodeMessageCursor(cursor) {
+      if (typeof cursor !== 'string' || cursor.length > 512) throw new Error('Invalid cursor')
+      const [payload, signature, ...extra] = cursor.split('.')
+      if (!payload || !signature || extra.length || !/^[A-Za-z0-9_-]+$/.test(payload)
+        || !/^[A-Za-z0-9_-]{43}$/.test(signature)) throw new Error('Invalid cursor')
+      const expected = createHmac('sha256', cursorKey).update(payload).digest()
+      let supplied
+      try { supplied = Buffer.from(signature, 'base64url') } catch { throw new Error('Invalid cursor') }
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error('Invalid cursor')
+      let value
+      try { value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { throw new Error('Invalid cursor') }
+      if (!value || value.v !== 1 || !Number.isSafeInteger(value.position) || value.position < 0
+        || !Number.isSafeInteger(value.since) || value.since < 0) throw new Error('Invalid cursor')
+      return value
+    },
+    listIncomingMessages({ position, since, limit, now, defaultPolicy }) {
+      const ageCutoff = now - 2 * 60 * 60 * 1000
+      const eligible = db.prepare(`
+        WITH canonical AS (
+          SELECT messages.ingestion_seq, messages.id,
+            coalesce(aliases.pn, messages.chatId) AS chatId, messages.timestamp, messages.fromMe,
+            messages.mediaType, messages.senderId, messages.firstSeenAt,
+            (SELECT policy FROM chat_policy
+              WHERE chat_policy.id = coalesce(aliases.pn, messages.chatId)
+                OR chat_policy.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, messages.chatId))
+              ORDER BY CASE policy WHEN 'block' THEN 0 ELSE 1 END LIMIT 1) AS policy,
+            row_number() OVER (
+              PARTITION BY coalesce(aliases.pn, messages.chatId), messages.id
+              ORDER BY messages.ingestion_seq
+            ) AS duplicate_rank
+          FROM messages LEFT JOIN aliases ON aliases.lid = messages.chatId
+          WHERE messages.firstSeenAt IS NOT NULL AND messages.firstSeenAt >= ? AND messages.timestamp >= ?
+        )
+        SELECT ingestion_seq, chatId, id, senderId, timestamp, fromMe, mediaType, firstSeenAt
+        FROM canonical
+        WHERE duplicate_rank = 1 AND coalesce(policy, ?) = 'allow' AND ingestion_seq > ?
+        ORDER BY ingestion_seq ASC LIMIT ?
+      `).all(since, ageCutoff, defaultPolicy, position, limit + 1)
+      const hasMore = eligible.length > limit
+      const rows = eligible.slice(0, limit).map(row => {
+        const message = db.prepare('SELECT text FROM messages WHERE ingestion_seq = ?').get(row.ingestion_seq)
+        return {
+          message_id: row.id,
+          chat_id: row.chatId,
+          sender_id: row.senderId,
+          text: message?.text ?? null,
+          timestamp: row.timestamp,
+          from_me: Boolean(row.fromMe),
+          media_type: row.mediaType,
+          first_seen_at: row.firstSeenAt,
+          position: row.ingestion_seq,
+        }
+      })
+      const currentPosition = db.prepare('SELECT coalesce(max(ingestion_seq), 0) AS position FROM messages').get().position
+      return { messages: rows, hasMore, position: rows.at(-1)?.position ?? Math.max(position, currentPosition) }
     },
     close: () => db.close(),
   }

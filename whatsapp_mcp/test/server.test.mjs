@@ -227,6 +227,7 @@ test('MCP routes authenticate and isolate separate normalized accounts', { timeo
     await client.connect(transport);
     const { tools } = await client.listTools();
     assert.ok(tools.some(({ name }) => name === 'read_messages'));
+    assert.ok(tools.some(({ name }) => name === 'list_incoming_messages'));
   } finally {
     await client.close();
   }
@@ -290,6 +291,100 @@ test('chat rules filter all read tools and override both account defaults', { ti
 
   await app.policy(account, ALICE, null);
   assert.equal(toolData(await app.tool(account, 'read_messages', { chatId: ALICE })).messages.length, 2);
+});
+
+test('list_incoming_messages drains multiple permitted chats in ingestion order and filters old bodies', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Feed');
+  await app.policy(account, ALICE, 'allow');
+  await app.policy(account, BOB, 'allow');
+  const now = Date.now();
+  const since = new Date(now - 5_000).toISOString();
+  app.adapter(account).events.onMessages([
+    { id: 'alice-new', chatId: ALICE, senderId: ALICE, text: 'new first', timestamp: now - 10_000 },
+    { id: 'bob-out', chatId: BOB, senderId: ALICE, text: 'outgoing', timestamp: now - 20_000, fromMe: true },
+    { id: 'alice-late', chatId: ALICE, senderId: ALICE, text: 'late sync', timestamp: now - 60_000, mediaType: 'image' },
+    { id: 'alice-old', chatId: ALICE, text: 'too old', timestamp: now - 2 * 60 * 60 * 1000 - 1 },
+    { id: 'blocked', chatId: FAMILY, text: 'not permitted', timestamp: now - 1_000 },
+  ]);
+
+  const first = toolData(await app.tool(account, 'list_incoming_messages', { since, limit: 2 }));
+  assert.deepEqual(first.messages.map(({ message_id, chat_id }) => [message_id, chat_id]), [
+    ['alice-new', ALICE], ['bob-out', BOB],
+  ]);
+  assert.equal(first.messages[1].from_me, true);
+  assert.match(first.messages[0].first_seen_at, /^\d{4}-\d\d-\d\dT.*Z$/);
+  assert.equal(first.has_more, true);
+
+  const last = toolData(await app.tool(account, 'list_incoming_messages', { cursor: first.next_cursor, limit: 2 }));
+  assert.deepEqual(last.messages.map(({ message_id, text, media_type }) => [message_id, text, media_type]), [
+    ['alice-late', 'late sync', 'image'],
+  ]);
+  assert.equal(last.has_more, false);
+  const afterLast = toolData(await app.tool(account, 'list_incoming_messages', { cursor: last.next_cursor }));
+  assert.deepEqual(afterLast.messages, []);
+  assert.equal(afterLast.has_more, false);
+  assert.ok(!JSON.stringify([first, last, afterLast]).includes('too old'));
+  assert.ok(!JSON.stringify([first, last, afterLast]).includes('not permitted'));
+});
+
+test('empty feed cursor resumes at new arrivals and survives an app restart', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Resume');
+  await app.patch(account, { defaultPolicy: 'allow' });
+  const since = new Date(Date.now() - 1_000).toISOString();
+  const empty = toolData(await app.tool(account, 'list_incoming_messages', { since }));
+  assert.deepEqual(empty.messages, []);
+  assert.equal(empty.has_more, false);
+
+  app.adapter(account).events.onMessages([
+    { id: 'arrived-after-empty', chatId: ALICE, text: 'new', timestamp: Date.now() },
+  ]);
+  await app.restart();
+  const resumed = toolData(await app.tool(account, 'list_incoming_messages', { cursor: empty.next_cursor }));
+  assert.deepEqual(resumed.messages.map(({ message_id }) => message_id), ['arrived-after-empty']);
+});
+
+test('messages arriving between pages remain visible after the saved checkpoint', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Arrivals');
+  await app.patch(account, { defaultPolicy: 'allow' });
+  const since = new Date(Date.now() - 1_000).toISOString();
+  const adapter = app.adapter(account);
+  adapter.events.onMessages([
+    { id: 'first', chatId: ALICE, text: 'first', timestamp: Date.now() },
+    { id: 'second', chatId: BOB, text: 'second', timestamp: Date.now() },
+  ]);
+  const first = toolData(await app.tool(account, 'list_incoming_messages', { since, limit: 1 }));
+  assert.deepEqual(first.messages.map(({ message_id }) => message_id), ['first']);
+  assert.equal(first.has_more, true);
+  adapter.events.onMessages([
+    { id: 'third', chatId: FAMILY, text: 'arrived later', timestamp: Date.now() },
+  ]);
+  const rest = toolData(await app.tool(account, 'list_incoming_messages', { cursor: first.next_cursor, limit: 10 }));
+  assert.deepEqual(rest.messages.map(({ message_id }) => message_id), ['second', 'third']);
+});
+
+test('incoming feed rechecks chat policy on every cursor page and rejects crossed cursors', { timeout: 15_000 }, async (t) => {
+  const app = await fixture(t);
+  const account = await app.account('Revocation');
+  await app.patch(account, { defaultPolicy: 'allow' });
+  app.adapter(account).events.onMessages([
+    { id: 'allowed-first', chatId: ALICE, text: 'first', timestamp: Date.now() },
+    { id: 'will-be-revoked', chatId: BOB, text: 'private', timestamp: Date.now() },
+  ]);
+  const since = new Date(Date.now() - 1_000).toISOString();
+  const first = toolData(await app.tool(account, 'list_incoming_messages', { since, limit: 1 }));
+  assert.equal(first.has_more, true);
+  await app.policy(account, BOB, 'block');
+  const next = toolData(await app.tool(account, 'list_incoming_messages', { cursor: first.next_cursor }));
+  assert.deepEqual(next.messages, []);
+  assert.equal(next.has_more, false);
+
+  const other = await app.account('Other');
+  assertToolDenied(await app.tool(other, 'list_incoming_messages', { cursor: first.next_cursor }));
+  assertToolDenied(await app.tool(account, 'list_incoming_messages', { since, cursor: first.next_cursor }));
+  assertToolDenied(await app.tool(account, 'list_incoming_messages', { since: 'yesterday' }));
 });
 
 test('send and group tools require permission and enforce chat policy', { timeout: 15_000 }, async (t) => {

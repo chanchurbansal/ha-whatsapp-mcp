@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+- Add the read-only `list_incoming_messages` incremental feed across permitted chats, with per-account resumable cursors and a two-hour original-message age cap.
+- Migrate existing message storage to preserve ingestion order while excluding pre-migration history from feed bootstrap.
+- Align the app package and MCP server identification with app version 0.1.14.
+
 ## 0.1.13
 
 - Allow the bridge integration to load when no legacy YAML configuration is present.
