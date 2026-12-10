@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.8
+
+- Fix an admin chat-list SQL error when searching or filtering chats instead of viewing the unfiltered recent list.
+
 ## 1.0.7
 
 - Fix a syntax error in structured diagnostic frame logging that prevented the app from starting.

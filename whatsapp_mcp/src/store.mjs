@@ -296,7 +296,7 @@ export function openAccountStore(accountDir) {
       recentOnly ? 'SELECT id, name, lastActivity FROM chats' : `
         SELECT id, name FROM chats UNION ALL SELECT id, coalesce(savedName, name) AS name FROM contacts
         UNION ALL SELECT id, NULL FROM chat_policy
-      `, page, true, true, permission),
+      `, page, true, recentOnly, permission),
     knownName(id) {
       const key = canonical(id)
       return db.prepare(`
