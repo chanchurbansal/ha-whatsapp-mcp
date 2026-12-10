@@ -12,7 +12,7 @@ const assets = new Map([
 
 const ingressAddress = '172.30.32.2'
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i
-const writeMethods = new Set(['POST', 'PATCH', 'PUT'])
+const writeMethods = new Set(['POST', 'PATCH', 'PUT', 'DELETE'])
 
 function staticResponse(res, [type, body]) {
   res.writeHead(200, {
@@ -63,14 +63,23 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|oauth|qr))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|oauth|qr|reconnect))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
     if (!operation && method === 'GET') return json(res, 200, accounts.view(account))
+    if (!operation && method === 'DELETE') {
+      const result = await accounts.remove(account)
+      oauth.disable(account.slug)
+      await onAccountsChanged()
+      return json(res, 200, result)
+    }
     if (!operation && method === 'PATCH') {
       const body = objectBody(await readJson(req, 4096))
       return json(res, 200, accounts.update(account, body))
+    }
+    if (operation === 'reconnect' && method === 'POST') {
+      return json(res, 200, await accounts.reconnect(account))
     }
     if (operation === 'chats' && method === 'GET') {
       const page = searchPage(searchParams)

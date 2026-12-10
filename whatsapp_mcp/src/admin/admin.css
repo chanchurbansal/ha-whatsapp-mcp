@@ -33,6 +33,7 @@ form { display: grid; gap: .65rem; }
 input, select, button { font: inherit; border-radius: .3rem; padding: .45rem .65rem; border: 1px solid var(--line); }
 button { color: var(--panel); background: var(--accent); cursor: pointer; }
 button.secondary { background: var(--panel); color: var(--accent); }
+button.danger { background: #a4262c; color: #fff; border-color: #a4262c; }
 button:disabled { cursor: default; opacity: .5; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .check { display: flex; align-items: center; gap: .55rem; }
@@ -42,6 +43,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 output { font: .95rem monospace; display: block; margin-bottom: 1rem; overflow-wrap: anywhere; user-select: all; }
 #notice:empty { display: none; }
 #pairing-qr { max-width: 100%; height: auto; margin-bottom: 1rem; }
+.account-actions { margin-block: 1rem; }
 .browse { margin-top: 1rem; }
 ul { padding: 0; list-style: none; }
 li { border-top: 1px solid var(--line); padding: .65rem 0; display: flex; gap: .65rem; justify-content: space-between; align-items: center; }

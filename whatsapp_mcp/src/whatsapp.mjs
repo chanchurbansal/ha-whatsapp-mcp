@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const mediaTypes = new Set(['image', 'video', 'audio', 'document', 'sticker', 'ptt']);
@@ -82,11 +82,41 @@ export function createWhatsAppAdapter({
   let client;
   let pendingStart;
   let pendingStop;
+  let pendingReconnect;
   let retry;
   let generation = 0;
   let attempts = 0;
   let online = false;
   let requiresRelink = false;
+  const authDir = join(sessionDir, 'webjs-auth');
+
+  function reconnect({ reauthenticate = false, previousClient } = {}) {
+    if (pendingStop) return Promise.resolve();
+    if (pendingReconnect) return pendingReconnect;
+    const requestedGeneration = generation;
+    const operation = (async () => {
+      if (pendingStart) await pendingStart;
+      if (pendingStop || requestedGeneration !== generation) return;
+      generation += 1;
+      const current = generation;
+      clearTimeout(retry);
+      retry = undefined;
+      online = false;
+      requiresRelink = false;
+      const active = previousClient ?? client;
+      client = undefined;
+      onStatus({ state: 'connecting' });
+      try {
+        await active?.destroy();
+      } catch {
+        logger.warn('WhatsApp Web browser cleanup failed during reconnect');
+      }
+      if (reauthenticate) await rm(authDir, { recursive: true, force: true });
+      if (current === generation) await beginConnect();
+    })();
+    pendingReconnect = operation.finally(() => { pendingReconnect = undefined; });
+    return pendingReconnect;
+  }
 
   function connectedClient() {
     if (!client || !online) throw new Error('WhatsApp account is disconnected.');
@@ -168,7 +198,7 @@ export function createWhatsAppAdapter({
       const active = new library.Client({
         authStrategy: new library.LocalAuth({
           clientId: 'whatsapp',
-          dataPath: join(sessionDir, 'webjs-auth'),
+          dataPath: authDir,
         }),
         puppeteer: {
           headless: true,
@@ -190,10 +220,10 @@ export function createWhatsAppAdapter({
       });
       active.on('auth_failure', () => {
         if (client !== active || current !== generation) return;
-        online = false;
-        requiresRelink = true;
-        onStatus({ state: 'logged_out' });
-        logger.error('WhatsApp Web authentication failed; create a new account slot to pair again');
+        logger.warn('WhatsApp Web session needs reauthentication; requesting a new pairing QR');
+        void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
+          if (current === generation) onStatus({ state: 'failed' });
+        });
       });
       active.on('ready', () => {
         if (client !== active || current !== generation) return;
@@ -216,11 +246,16 @@ export function createWhatsAppAdapter({
         client = undefined;
         online = false;
         if (reason === 'LOGOUT') {
-          requiresRelink = true;
-          onStatus({ state: 'logged_out' });
-          logger.warn('WhatsApp Web session was logged out; create a new account slot to pair again');
+          logger.warn('WhatsApp Web session was logged out; requesting a new pairing QR');
+          void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
+            if (current === generation) onStatus({ state: 'failed' });
+          });
         } else {
-          scheduleReconnect(current, reason);
+          onStatus({ state: 'connecting' });
+          logger.warn(`WhatsApp Web disconnected (${String(reason || 'unknown')}); requesting a fresh pairing QR`);
+          void reconnect({ reauthenticate: true, previousClient: active }).catch(() => {
+            if (current === generation) onStatus({ state: 'failed' });
+          });
         }
       });
 
@@ -251,6 +286,7 @@ export function createWhatsAppAdapter({
     const active = client;
     client = undefined;
     pendingStop = (async () => {
+      await pendingReconnect;
       await pendingStart;
       await active?.destroy();
     })().finally(() => { pendingStop = undefined; });
@@ -263,6 +299,7 @@ export function createWhatsAppAdapter({
       if (client || retry || requiresRelink) return;
       await beginConnect();
     },
+    reconnect,
     stop,
     async chatDetails(chatId) {
       const active = connectedClient();

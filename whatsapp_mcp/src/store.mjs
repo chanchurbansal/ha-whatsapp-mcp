@@ -39,6 +39,7 @@ export function openCatalog(dataDir) {
     read: () => db.prepare('SELECT * FROM accounts ORDER BY slug').all(),
     add: ({ slug, name, digest }) =>
       db.prepare('INSERT INTO accounts (slug, name, digest) VALUES (?, ?, ?)').run(slug, name, digest),
+    remove: slug => db.prepare('DELETE FROM accounts WHERE slug = ?').run(slug),
     setBlockedDefault: slug => db.prepare(
       "UPDATE accounts SET defaultPolicy = 'block', allowSend = 0 WHERE slug = ?",
     ).run(slug),

@@ -49,6 +49,7 @@ function activate(account, updateSettings) {
   if (!account) return
   el('endpoint').textContent = account.endpoint
   el('state').textContent = account.state.replaceAll('_', ' ')
+  el('reconnect').hidden = account.state === 'connected' || account.pairingAvailable
   el('pairing').hidden = !account.pairingAvailable
   if (account.pairingAvailable && (changed || pairingChanged)) updateQr()
   if (changed || updateSettings) {
@@ -368,6 +369,46 @@ el('dismiss').addEventListener('click', () => {
   el('credential').hidden = true
   el('token').textContent = ''
   el('token-account').textContent = ''
+})
+
+el('reconnect').addEventListener('click', async () => {
+  const { slug } = active ?? {}
+  if (!slug) return
+  const button = el('reconnect')
+  button.disabled = true
+  el('notice').textContent = 'Reconnecting and requesting a new pairing QR…'
+  try {
+    await api(`/${slug}/reconnect`, 'POST')
+    await refresh(slug)
+    el('notice').textContent = 'WhatsApp is reconnecting. Scan the QR code when it appears.'
+  } catch (error) {
+    showError(error)
+  } finally {
+    button.disabled = false
+  }
+})
+
+el('delete-account').addEventListener('click', async () => {
+  const account = active
+  if (!account) return
+  const confirmed = window.confirm(
+    `Delete ${account.name}? This permanently removes its WhatsApp session, synced chats and messages, permissions, MCP token, and OAuth grants.`,
+  )
+  if (!confirmed) return
+  const button = el('delete-account')
+  button.disabled = true
+  try {
+    await api(`/${account.slug}`, 'DELETE')
+    el('credential').hidden = true
+    el('token').textContent = ''
+    el('token-account').textContent = ''
+    el('notice').textContent = `${account.name} deleted`
+    await refresh()
+  } catch (error) {
+    showError(error)
+  } finally {
+    button.disabled = false
+  }
 })
 
 selection.addEventListener('change', () => refresh().catch(showError))

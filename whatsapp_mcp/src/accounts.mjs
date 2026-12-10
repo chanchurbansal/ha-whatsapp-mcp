@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 import { acceptsToken, issueToken, openAccountStore, openCatalog, phoneNumber } from './store.mjs'
 
 export class RequestError extends Error {
@@ -100,6 +101,25 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       catalog.save({ ...account, digest })
       account.digest = digest
       return { token }
+    },
+    async reconnect(account) {
+      if (typeof account.adapter.reconnect === 'function') {
+        await account.adapter.reconnect({ reauthenticate: true })
+      } else {
+        await account.adapter.stop()
+        connect(account)
+        await account.connecting
+      }
+      return view(account)
+    },
+    async remove(account) {
+      await account.adapter.stop()
+      await account.connecting
+      account.store.close()
+      catalog.remove(account.slug)
+      accounts.delete(account.slug)
+      await rm(account.dir, { recursive: true, force: true })
+      return { deleted: true }
     },
     async close() {
       await Promise.allSettled([...accounts.values()].map(async account => {

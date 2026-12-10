@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- Automatically request a new pairing QR when WhatsApp logs out a linked session; add a Reconnect and show QR action for disconnected accounts.
+- Add account deletion with confirmation, removing its linked-device session, synced data, permissions, MCP token, and OAuth grants, then syncing the Home Assistant bridge account list.
+
 ## 1.0.0
 
 - Replace the Baileys socket client with whatsapp-web.js running in headless Chromium; account slots must be paired again after upgrading from 0.x, while account settings, permissions, stored messages, and MCP tokens are retained.

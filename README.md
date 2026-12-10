@@ -14,7 +14,9 @@ To add the repository manually, go to **Settings → Apps → Install app → �
 
 After installation, select **Start → Open Web UI**. Add an account and scan the QR code from **Linked devices** in WhatsApp on your phone.
 
-After updating from version 0.x, each account needs to be paired again once because Baileys sessions cannot be reused by the browser-backed client. The existing account slot, settings, permissions, messages, and MCP token are retained while you pair it. If WhatsApp later revokes a linked session, create a new account slot under a different name and update the MCP client endpoint and token.
+After updating from version 0.x, each account needs to be paired again once because Baileys sessions cannot be reused by the browser-backed client. The existing account slot, settings, permissions, messages, and MCP token are retained while you pair it. When WhatsApp reports a disconnected or logged-out session, the app restarts the browser session and requests a fresh QR code for that same slot. Use **Reconnect and show QR** if a QR is not appearing or you want to request one manually.
+
+The account panel also has a **Delete account** action. After confirmation, it removes the WhatsApp browser session, chat and message data, permissions, MCP token, and OAuth grants for that account. This cannot be undone.
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. To connect clients outside the app network, configure the app's optional MCP port mapping. Use HTTPS with a trusted reverse proxy or a private encrypted network for clients outside the host. The app's Home Assistant web UI is served through ingress separately from MCP.
 
