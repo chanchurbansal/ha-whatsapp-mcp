@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13
+
+- Allow the bridge integration to load when no legacy YAML configuration is present.
+- Bump the bundled bridge integration to 0.1.10 so existing installs receive the startup fix.
+
 ## 0.1.12
 
 - Keep retrying bridge setup after the Home Assistant restart needed to load newly installed integration code.

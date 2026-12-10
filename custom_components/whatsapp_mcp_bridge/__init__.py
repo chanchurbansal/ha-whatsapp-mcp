@@ -121,6 +121,8 @@ async def _register_bridge(hass, account_ids):
 
 async def async_setup(hass, config):
     """Keep support for the earlier YAML-based bridge setup."""
+    if DOMAIN not in config:
+        return True
     await _register_bridge(hass, frozenset(config[DOMAIN]["accounts"]))
     return True
 
