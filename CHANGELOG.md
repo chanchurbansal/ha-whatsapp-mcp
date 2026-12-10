@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- Update the ChatGPT connection troubleshooting steps for the automatic bridge setup.
+
 ## 0.1.10
 
 - Bundle and automatically install or update the WhatsApp MCP Bridge integration from the app.

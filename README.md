@@ -42,7 +42,7 @@ curl -i --max-time 15 "$mcp_url"
 ```
 
 - **401 with a `WWW-Authenticate: Bearer` challenge containing `resource_metadata`** means the request reached the OAuth-enabled MCP endpoint. Open that metadata URL and the authorization server's discovery URL at `https://<your-ha-host>/.well-known/oauth-authorization-server/oauth/whatsapp`. Both should return JSON. The protected resource's `resource` must exactly match the URL entered in ChatGPT.
-- **200 with an empty body** can mean Home Assistant received an unregistered webhook. Verify the bridge directory, the account slug in `configuration.yaml`, and the Core restart.
+- **200 with an empty body** can mean Home Assistant received an unregistered webhook. Check the app logs for a successful bridge config entry and account webhook registration, then confirm Home Assistant was restarted after the bridge was first installed or updated.
 - **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
 
 OAuth grants read-only access to permitted chats. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint still supports sending and group creation when enabled in the account settings.
