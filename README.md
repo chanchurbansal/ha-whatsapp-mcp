@@ -103,7 +103,7 @@ Requires Node.js 24 or later, npm, and a local Chromium installation for running
 
 ```sh
 cd whatsapp_mcp
-npm ci
+npm install
 npm test
 DATA_DIR=./data npm start
 ```

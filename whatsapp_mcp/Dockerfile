@@ -7,7 +7,7 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 ENV PUPPETEER_SKIP_DOWNLOAD=true \
     PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
-RUN npm ci --omit=dev
+RUN npm install --omit=dev
 COPY src ./src
 COPY bridge_component ./custom_components/whatsapp_mcp_bridge
 

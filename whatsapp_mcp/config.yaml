@@ -1,5 +1,5 @@
 name: WhatsApp MCP
-version: "1.1.0"
+version: "1.1.1"
 slug: whatsapp_mcp
 description: Connect linked WhatsApp accounts to MCP clients
 url: https://github.com/chanchurbansal/ha-whatsapp-mcp

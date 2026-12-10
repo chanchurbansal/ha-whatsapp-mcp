@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Fix app image builds by reconciling the package lock during install; the 1.1.0 lockfile omitted the pinned `whatsapp-web.js` dependency.
+- Use `npm install` for local setup until the committed lockfile is regenerated from the complete dependency manifest.
+
 ## 1.1.0
 
 - Search message text across the local cache while filtering blocked chats before returning results.
