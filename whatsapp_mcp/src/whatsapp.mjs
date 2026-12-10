@@ -81,7 +81,8 @@ function toMessage(message, selfId) {
 }
 
 export function createWhatsAppAdapter({
-  sessionDir, onStatus, onChats, onContacts, onMessages, onAliases, logger = console,
+  sessionDir, onStatus, onChats, onContacts, onMessages, onAliases,
+  isSnapshotFresh = () => false, markSnapshotSynced = () => {}, logger = console,
   loadLibrary = () => import('whatsapp-web.js'),
 }) {
   let library;
@@ -94,6 +95,8 @@ export function createWhatsAppAdapter({
   let attempts = 0;
   let online = false;
   let requiresRelink = false;
+  let snapshotQueue = Promise.resolve();
+  const contactsById = new Map();
   const authDir = join(sessionDir, 'webjs-auth');
 
   function reconnect({ reauthenticate = false, previousClient } = {}) {
@@ -145,25 +148,30 @@ export function createWhatsAppAdapter({
   async function emitContact(contact) {
     const value = toContact(contact);
     if (!value) return;
+    contactsById.set(value.id, contact);
     onContacts([value]);
 
     const id = normalizeId(contact.id);
     const number = typeof contact.number === 'string' ? contact.number.replace(/\D/g, '') : '';
     if (id.endsWith('@lid') && number) {
-      onAliases([{ lid: id, pn: `${number}@s.whatsapp.net` }]);
+      const phoneId = `${number}@s.whatsapp.net`;
+      onAliases([{ lid: id, pn: phoneId }]);
+      contactsById.set(phoneId, contact);
     }
   }
 
-  async function emitChat(chat) {
+  async function emitChat(chat, knownContact) {
     const id = normalizeId(chat?.id);
     if (!isChat(id)) return;
-    let contact;
+    let contact = knownContact ?? contactsById.get(id);
     if (!id.endsWith('@g.us') && typeof chat.getContact === 'function') {
-      try {
-        contact = await chat.getContact();
-        await emitContact(contact);
-      } catch {
-        // Keep the chat visible even when WhatsApp Web cannot resolve its contact model.
+      if (!contact) {
+        try {
+          contact = await chat.getContact();
+          await emitContact(contact);
+        } catch {
+          // Keep the chat visible even when WhatsApp Web cannot resolve its contact model.
+        }
       }
     }
     const value = toChat(chat, contact?.name || contact?.shortName || contact?.pushname);
@@ -187,12 +195,24 @@ export function createWhatsAppAdapter({
     }
   }
 
-  async function syncSnapshot(active, current) {
-    const [contacts, chats] = await Promise.all([active.getContacts(), active.getChats()]);
-    if (current !== generation || client !== active) return;
-    for (const contact of contacts) await emitContact(contact);
-    for (const chat of chats) await emitChat(chat);
-    logger.info(`WhatsApp Web synced ${chats.length} chat(s) and ${contacts.length} contact(s)`);
+  function syncSnapshot(active, current, force = false) {
+    const run = snapshotQueue.catch(() => {}).then(async () => {
+      if (current !== generation || client !== active || !online) throw new Error('WhatsApp account is disconnected.')
+      const ownerId = normalizeId(active.info?.wid)
+      if (!force && isSnapshotFresh(ownerId)) {
+        logger.info('WhatsApp Web skipped full chat and contact sync; the account snapshot is less than 24 hours old')
+        return { skipped: true, chats: 0, contacts: 0 }
+      }
+      const [contacts, chats] = await Promise.all([active.getContacts(), active.getChats()]);
+      if (current !== generation || client !== active) throw new Error('WhatsApp account disconnected during sync.')
+      for (const contact of contacts) await emitContact(contact);
+      for (const chat of chats) await emitChat(chat, contactsById.get(normalizeId(chat?.id)));
+      markSnapshotSynced(ownerId);
+      logger.info(`WhatsApp Web synced ${chats.length} chat(s) and ${contacts.length} contact(s)`);
+      return { skipped: false, chats: chats.length, contacts: contacts.length };
+    });
+    snapshotQueue = run.catch(() => {});
+    return run;
   }
 
   async function connect(current) {
@@ -331,6 +351,10 @@ export function createWhatsAppAdapter({
       const contact = await target.getContact();
       const about = await contact.getAbout();
       return { about: typeof about === 'string' && about ? about : null };
+    },
+    async refreshSnapshot() {
+      const active = connectedClient();
+      return syncSnapshot(active, generation, true);
     },
     async sendMessage(chatId, { text, media }) {
       const active = connectedClient();

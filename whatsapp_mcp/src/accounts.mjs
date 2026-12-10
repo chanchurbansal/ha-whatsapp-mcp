@@ -41,6 +41,8 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       onContacts: store.saveContacts,
       onMessages: store.saveMessages,
       onAliases: store.saveAliases,
+      isSnapshotFresh: store.isSnapshotFresh,
+      markSnapshotSynced: store.markSnapshotSynced,
       logger,
     })
     account.connecting = Promise.resolve().then(() => account.adapter.start()).catch(() => {

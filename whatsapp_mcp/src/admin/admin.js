@@ -8,6 +8,7 @@ let active
 let nextOffset = 0
 let searchTimer
 let filterRemovalTimer
+let snapshotRefreshingSlug
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 let chatsRequest = 0
 let detailsRequest = 0
@@ -54,6 +55,7 @@ function activate(account, updateSettings) {
   el('state').textContent = account.state.replaceAll('_', ' ')
   el('reconnect').hidden = account.state === 'connected' || account.pairingAvailable
   el('pairing').hidden = !account.pairingAvailable
+  el('refresh-snapshot').disabled = account.state !== 'connected' || snapshotRefreshingSlug === account.slug
   if (account.pairingAvailable && (changed || pairingChanged)) updateQr()
   if (changed || updateSettings) {
     el('allow-create-group').checked = account.allowCreateGroup
@@ -415,6 +417,25 @@ el('delete-account').addEventListener('click', async () => {
 })
 
 selection.addEventListener('change', () => refresh().catch(showError))
+el('refresh-snapshot').addEventListener('click', async () => {
+  const slug = active?.slug
+  const button = el('refresh-snapshot')
+  if (!slug || button.disabled) return
+  snapshotRefreshingSlug = slug
+  button.disabled = true
+  el('snapshot-status').textContent = `Refreshing chats and contacts for ${active.name}…`
+  try {
+    const result = await api(`/${slug}/sync`, 'POST')
+    if (active?.slug !== slug) return
+    el('snapshot-status').textContent = `Refreshed ${result.chats} chats and ${result.contacts} contacts for ${active.name}.`
+    await loadChats()
+  } catch (error) {
+    if (active?.slug === slug) el('snapshot-status').textContent = error.message
+  } finally {
+    if (snapshotRefreshingSlug === slug) snapshotRefreshingSlug = undefined
+    if (active?.slug === slug) button.disabled = active.state !== 'connected'
+  }
+})
 chatSearch.addEventListener('input', () => {
   clearTimeout(searchTimer)
   chatsRequest += 1

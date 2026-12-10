@@ -63,7 +63,7 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       throw new RequestError(405, 'Method not allowed')
     }
 
-    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|oauth|qr|reconnect))?$/.exec(pathname)
+    const match = /^\/api\/accounts\/([a-z0-9][a-z0-9_-]{0,47})(?:\/(chats|chat-details|rotate-token|oauth|qr|reconnect|sync))?$/.exec(pathname)
     if (!match) throw new RequestError(404, 'Page not found')
     const account = accounts.get(match[1])
     const operation = match[2]
@@ -80,6 +80,14 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     }
     if (operation === 'reconnect' && method === 'POST') {
       return json(res, 200, await accounts.reconnect(account))
+    }
+    if (operation === 'sync' && method === 'POST') {
+      if (account.status.state !== 'connected') throw new RequestError(409, 'Connect this WhatsApp account before refreshing chats and contacts')
+      try {
+        return json(res, 200, await account.adapter.refreshSnapshot())
+      } catch (error) {
+        throw new RequestError(503, error.message || 'WhatsApp chat and contact refresh failed')
+      }
     }
     if (operation === 'chats' && method === 'GET') {
       const page = searchPage(searchParams)

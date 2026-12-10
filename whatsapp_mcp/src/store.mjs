@@ -256,6 +256,18 @@ export function openAccountStore(accountDir) {
         putAlias.run(lid, pn)
       }
     }),
+    isSnapshotFresh(ownerId, maxAge = 24 * 60 * 60 * 1000, now = Date.now()) {
+      if (typeof ownerId !== 'string' || !ownerId) return false
+      const owner = db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_owner')?.value
+      const syncedAt = Number(db.prepare('SELECT value FROM store_meta WHERE key = ?').get('snapshot_synced_at')?.value)
+      return owner === ownerId && Number.isSafeInteger(syncedAt) && now - syncedAt < maxAge
+    },
+    markSnapshotSynced(ownerId, syncedAt = Date.now()) {
+      if (typeof ownerId !== 'string' || !ownerId) return
+      const save = db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      save.run('snapshot_owner', ownerId)
+      save.run('snapshot_synced_at', String(syncedAt))
+    },
     listChats: page => allowedRows('SELECT id, name FROM chats', page, false, true),
     listContacts: page => allowedRows('SELECT id, coalesce(savedName, name) AS name FROM contacts', page),
     listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) => allowedRows(

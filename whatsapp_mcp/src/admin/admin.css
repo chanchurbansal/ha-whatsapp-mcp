@@ -46,6 +46,8 @@ output { font: .95rem monospace; display: block; margin-bottom: 1rem; overflow-w
 .account-actions { margin-block: 1rem; }
 .account-context { margin: .5rem 0 1rem; padding: .65rem .8rem; border-left: .25rem solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); font-weight: 600; overflow-wrap: anywhere; }
 .browse { margin-top: 1rem; }
+.sync-controls { margin-block: .75rem; }
+#snapshot-status { overflow-wrap: anywhere; }
 ul { padding: 0; list-style: none; }
 li { border-top: 1px solid var(--line); padding: .65rem 0; display: flex; gap: .65rem; justify-content: space-between; align-items: center; }
 li span { overflow-wrap: anywhere; }

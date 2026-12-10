@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- Reuse a successful per-account WhatsApp chat and contact snapshot for up to 24 hours, while continuing to persist incremental messages and contact updates.
+- Add a Refresh chats and contacts action that forces a full snapshot for the selected connected account.
+- Reuse contact records while syncing chats and messages to avoid repeated contact lookups.
+
 ## 1.0.3
 
 - Show the active account name and endpoint in the account and chat sections, and include the account slug in the selector.

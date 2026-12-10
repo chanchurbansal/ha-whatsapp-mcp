@@ -85,6 +85,10 @@
       </select>
     </div>
     <p>Chat results update automatically every five seconds while this page is open.</p>
+    <div class="row sync-controls">
+      <button id="refresh-snapshot" class="secondary" type="button" disabled>Refresh chats and contacts</button>
+      <span id="snapshot-status" role="status" aria-live="polite"></span>
+    </div>
     <h3 id="chat-list-title">Recent chats</h3>
     <ul id="chats" aria-labelledby="chat-list-title" aria-busy="false"></ul>
     <p id="chat-list-status" role="status" hidden></p>
