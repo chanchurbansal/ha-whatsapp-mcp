@@ -14,7 +14,7 @@ To add the repository manually, go to **Settings → Apps → Install app → �
 
 After installation, select **Start → Open Web UI**. Add an account and scan the QR code from **Linked devices** in WhatsApp on your phone.
 
-After updating from version 0.x, each account needs to be paired again once because Baileys sessions cannot be reused by the browser-backed client. The existing account slot, settings, permissions, messages, and MCP token are retained while you pair it. The app retries temporary disconnections using the existing linked session. After logout or authentication failure, it requests a fresh QR code for that same slot. **Reconnect and show QR** clears the selected browser session and requires pairing again.
+After updating from version 0.x, each account needs to be paired again once because Baileys sessions cannot be reused by the browser-backed client. The existing account slot, settings, permissions, messages, and MCP token are retained while you pair it. The app retries temporary disconnections using the existing linked session. If startup or loading after authentication stalls for two minutes, only that profile retries. A pairing QR awaiting a scan pauses this timeout. After logout or authentication failure, it requests a fresh QR code for that same slot. **Reconnect and show QR** clears the selected browser session and requires pairing again.
 
 The account panel also has a **Delete account** action. After confirmation, it removes the WhatsApp browser session, chat and message data, permissions, MCP token, and OAuth grants for that account. This cannot be undone.
 

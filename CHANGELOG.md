@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.3
+
+- Retry only the affected profile if startup stalls for two minutes or WhatsApp authenticates without becoming ready. Keep its linked session and allow time to scan a pairing QR.
+- Let reconnect and shutdown interrupt a stuck startup. Show retry progress in the selected account's status and remove the stale reconnect notice.
+
 ## 1.1.2
 
 - Handle logout once per client and recover from page navigation failures without interrupting other accounts.

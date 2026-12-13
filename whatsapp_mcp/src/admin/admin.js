@@ -388,11 +388,10 @@ el('reconnect').addEventListener('click', async () => {
   if (!slug) return
   const button = el('reconnect')
   button.disabled = true
-  el('notice').textContent = 'Reconnecting and requesting a new pairing QR…'
+  el('notice').textContent = ''
   try {
     await api(`/${slug}/reconnect`, 'POST')
-    await refresh(slug)
-    el('notice').textContent = 'WhatsApp is reconnecting. Scan the QR code when it appears.'
+    if (active?.slug === slug) await refresh(slug)
   } catch (error) {
     showError(error)
   } finally {

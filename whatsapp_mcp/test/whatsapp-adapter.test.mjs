@@ -10,7 +10,7 @@ function id(value) {
   return { _serialized: value };
 }
 
-async function createFixture(t, initialize) {
+async function createFixture(t, initialize, waitForStartup = true) {
   const sessionDir = await mkdtemp(join(tmpdir(), 'whatsapp-web-adapter-'));
   const statuses = [];
   const messages = [];
@@ -64,7 +64,8 @@ async function createFixture(t, initialize) {
   t.after(async () => {
     try { await adapter.stop(); } finally { await rm(sessionDir, { recursive: true, force: true }); }
   });
-  await adapter.start();
+  const startup = adapter.start();
+  if (waitForStartup) await startup;
   return { adapter, statuses, messages, contacts, chats, aliases, sends, clients };
 }
 
@@ -238,4 +239,85 @@ test('a disconnect during startup retries after the first initialize settles', a
   assert.equal(await retry.promise, clients[1]);
   assert.equal(clients.length, 2);
   assert.equal(clients[0].destroyed, true);
+});
+
+test('a stalled initialize retries only its own profile and ignores late events', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const healthy = await createFixture(t, client => client.emit('ready'));
+  const started = Promise.withResolvers();
+  const recovered = Promise.withResolvers();
+  const fixture = createFixture(t, (client, attempt) => {
+    if (attempt === 1) {
+      started.resolve(client);
+      return new Promise(() => {});
+    }
+    client.emit('ready');
+    recovered.resolve(client);
+  });
+  const stuck = await started.promise;
+  t.mock.timers.tick(120_000);
+  const { statuses } = await fixture;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stuck.destroyed, true);
+  assert.match(statuses.at(-1).warning, /Retrying/);
+  t.mock.timers.tick(1500);
+  const next = await recovered.promise;
+  assert.equal(next.options.authStrategy.options.dataPath, stuck.options.authStrategy.options.dataPath);
+  stuck.emit('qr', 'obsolete');
+  assert.equal(statuses.at(-1).state, 'connected');
+  assert.equal(healthy.clients.length, 1);
+  assert.equal(healthy.statuses.at(-1).state, 'connected');
+  assert.ok(!healthy.clients[0].destroyed);
+});
+
+test('QR scanning pauses the deadline and authentication starts a new ready deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { clients, statuses } = await createFixture(t);
+  const client = clients[0];
+  client.emit('qr', 'waiting');
+  t.mock.timers.tick(300_000);
+  assert.equal(statuses.at(-1).state, 'pairing');
+  assert.ok(!client.destroyed);
+  client.emit('authenticated');
+  t.mock.timers.tick(119_999);
+  assert.ok(!client.destroyed);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(client.destroyed, true);
+  assert.equal(statuses.at(-1).state, 'disconnected');
+});
+
+test('manual reconnect interrupts a stalled startup without waiting for the deadline', async t => {
+  const started = Promise.withResolvers();
+  const { adapter, clients, statuses } = await createFixture(t, (client, attempt) => {
+    if (attempt === 1) {
+      started.resolve(client);
+      return new Promise(() => {});
+    }
+    client.emit('qr', 'new');
+  }, false);
+  const old = await started.promise;
+  await adapter.reconnect({ reauthenticate: true });
+  assert.equal(old.destroyed, true);
+  assert.equal(clients.length, 2);
+  assert.equal(statuses.at(-1).state, 'pairing');
+});
+
+test('unresponsive browser cleanup cannot block the next attempt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retry = Promise.withResolvers();
+  const { clients } = await createFixture(t, (client, attempt) => {
+    if (attempt === 2) retry.resolve(client);
+  });
+  const signals = [];
+  const old = clients[0];
+  old.destroy = () => new Promise(() => {});
+  old.pupBrowser = { process: () => ({ exitCode: null, kill: signal => signals.push(signal) }) };
+  old.emit('disconnected', 'NETWORK');
+  t.mock.timers.tick(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals, ['SIGTERM']);
+  t.mock.timers.tick(1500);
+  const next = await retry.promise;
+  assert.notEqual(next, old);
 });
