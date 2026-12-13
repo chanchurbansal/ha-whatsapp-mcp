@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- Handle logout once per client and recover from page navigation failures without interrupting other accounts.
+- Close failed browser sessions before retrying, allow more time for startup and keep linked sessions on transient disconnects.
+- Strip device suffixes from group author IDs before contact lookup.
+- Close webhook connections after each response to reduce stale socket resets without retrying message sends.
+
 ## 1.1.1
 
 - Fix app image builds by reconciling the package lock during install; the 1.1.0 lockfile omitted the pinned `whatsapp-web.js` dependency.

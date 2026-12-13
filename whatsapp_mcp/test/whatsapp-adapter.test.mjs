@@ -10,7 +10,7 @@ function id(value) {
   return { _serialized: value };
 }
 
-async function createFixture(t) {
+async function createFixture(t, initialize) {
   const sessionDir = await mkdtemp(join(tmpdir(), 'whatsapp-web-adapter-'));
   const statuses = [];
   const messages = [];
@@ -40,7 +40,11 @@ async function createFixture(t) {
           this.createdGroups = [];
           clients.push(this);
         }
-        async initialize() {}
+        async initialize() {
+          this.pupPage = new EventEmitter();
+          this._registerFramenavigatedHandler();
+          await initialize?.(this, clients.length);
+        }
         async destroy() { this.destroyed = true; }
         async getContacts() { return this.contacts ?? []; }
         async getChats() { return this.chats ?? []; }
@@ -67,7 +71,7 @@ async function createFixture(t) {
 test('the adapter persists a WhatsApp Web session, exposes pairing, and syncs saved contact names', async t => {
   const { statuses, contacts, chats, aliases, clients } = await createFixture(t);
   const client = clients[0];
-  assert.equal(client.options.authStrategy.clientId, 'whatsapp');
+  assert.equal(client.options.authStrategy.options.clientId, 'whatsapp');
   assert.match(client.options.authStrategy.options.dataPath, /webjs-auth/);
   client.emit('qr', 'pairing-code');
   client.contacts = [
@@ -134,4 +138,104 @@ test('the adapter destroys its browser client when stopped', async t => {
   const client = clients[0];
   await adapter.stop();
   assert.equal(client.destroyed, true);
+});
+
+test('a startup timeout releases Chromium before retrying the same profile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retry = Promise.withResolvers();
+  const { clients, statuses } = await createFixture(t, (client, attempt) => {
+    if (attempt === 1) throw Object.assign(new Error('Waiting failed'), { name: 'TimeoutError' });
+    retry.resolve(client);
+  });
+  assert.equal(clients[0].destroyed, true);
+  clients[0].emit('ready');
+  assert.equal(statuses.at(-1).state, 'disconnected');
+  t.mock.timers.tick(1500);
+  const next = await retry.promise;
+  assert.deepEqual(next.options.authStrategy.options, clients[0].options.authStrategy.options);
+  next.emit('ready');
+  assert.equal(statuses.at(-1).state, 'connected');
+});
+
+test('logout replaces the client once without rebinding QR on the old page', async t => {
+  const paired = Promise.withResolvers();
+  const { clients, statuses } = await createFixture(t, (client, attempt) => {
+    if (attempt === 2) paired.resolve(client);
+  });
+  const old = clients[0];
+  let injections = 0;
+  old.inject = async () => { injections++; };
+  old.pupPage.evaluate = async () => false;
+  const frame = { parentFrame: () => null, url: () => 'https://web.whatsapp.com/?post_logout=1' };
+  old.pupPage.emit('framenavigated', frame);
+  old.pupPage.emit('framenavigated', frame);
+  const next = await paired.promise;
+  assert.equal(old.destroyed, true);
+  assert.equal(injections, 0);
+  assert.equal(clients.length, 2);
+  next.emit('qr', 'fresh');
+  old.emit('qr', 'stale');
+  assert.deepEqual(statuses.at(-1), { state: 'pairing', qr: 'fresh' });
+});
+
+test('rejected page injections disconnect only the affected client', async t => {
+  const { clients, statuses } = await createFixture(t);
+  const client = clients[0];
+  client.pupPage.evaluate = async () => false;
+  client.inject = async () => { throw new Error('onQRChangedEvent already exists'); };
+  client.pupPage.emit('framenavigated', { parentFrame: () => null, url: () => 'https://web.whatsapp.com/' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(client.destroyed, true);
+  assert.equal(statuses.at(-1).state, 'disconnected');
+});
+
+test('device-qualified group authors use the user ID for contact lookup', async t => {
+  const { clients, messages } = await createFixture(t);
+  const lookups = [];
+  clients[0].getContactById = async value => { lookups.push(value); return null; };
+  clients[0].emit('message_create', {
+    id: { id: 'group-message' }, from: '123@g.us', author: '456:7@lid',
+    timestamp: 100, type: 'chat', body: 'hello', getChat: async () => null,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages[0].senderId, '456@lid');
+  assert.deepEqual(lookups, ['456@lid']);
+});
+
+test('a temporary disconnect preserves the linked browser profile', async t => {
+  const { writeFile, readFile, mkdir } = await import('node:fs/promises');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retry = Promise.withResolvers();
+  const { clients } = await createFixture(t, (client, attempt) => {
+    if (attempt === 2) retry.resolve(client);
+  });
+  const old = clients[0];
+  const directory = old.options.authStrategy.options.dataPath;
+  await mkdir(directory, { recursive: true });
+  const marker = join(directory, 'profile-marker');
+  await writeFile(marker, 'linked');
+  old.emit('disconnected', 'NETWORK');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(old.destroyed, true);
+  t.mock.timers.tick(1500);
+  const next = await retry.promise;
+  assert.equal(next.options.authStrategy.options.dataPath, directory);
+  assert.equal(await readFile(marker, 'utf8'), 'linked');
+});
+
+test('a disconnect during startup retries after the first initialize settles', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const retry = Promise.withResolvers();
+  const { clients } = await createFixture(t, async (client, attempt) => {
+    if (attempt === 2) return retry.resolve(client);
+    client.emit('disconnected', 'NETWORK');
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(1500);
+    throw new Error('target closed');
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1500);
+  assert.equal(await retry.promise, clients[1]);
+  assert.equal(clients.length, 2);
+  assert.equal(clients[0].destroyed, true);
 });

@@ -81,7 +81,7 @@ function decodeMedia(media) {
   if (!data.length || data.length > mediaLimit || data.toString('base64') !== media.base64) {
     throw new RequestError(400, 'Media must be canonical base64 and no larger than 16 MiB')
   }
-  return { type: media.type, mimeType: media.mimeType, data }
+  return { type: media.type, mimeType: media.mimeType, data, ...(media.filename ? { filename: media.filename } : {}) }
 }
 
 function parseUtcTimestamp(value) {
@@ -95,7 +95,7 @@ function parseUtcTimestamp(value) {
 }
 
 function createServer(account, logger, { canSend = true, canCreateGroup = true } = {}) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '1.1.1' })
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '1.1.2' })
   const { store } = account
   const registerTool = (name, options, handler) => registerSafeTool(server, account, logger, name, options, handler)
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
@@ -221,7 +221,7 @@ function createServer(account, logger, { canSend = true, canCreateGroup = true }
     if (!text?.trim() && !media) return failure('Provide text or media')
     if (account.status.state !== 'connected') return failure('WhatsApp account is disconnected')
     try {
-      const payload = { text, replyToMessageId, mentions, ...(media ? { media: { ...decodeMedia(media), filename: media.filename } } : {}) }
+      const payload = { text, replyToMessageId, mentions, ...(media ? { media: decodeMedia(media) } : {}) }
       const { id } = await account.adapter.sendMessage(store.canonical(chatId), payload)
       return success({ id })
     } catch (error) {
@@ -349,6 +349,8 @@ export function mcpHandler(accounts, logger, oauth) {
     if (req.headers.origin !== undefined) throw new RequestError(403, 'Browser origins are disabled')
     const match = /^\/mcp\/whatsapp\/([a-z0-9][a-z0-9_-]{0,47})$/.exec(req.url ?? '')
     const webhook = req.url?.startsWith(webhookPrefix) && req.url.slice(webhookPrefix.length)
+    // Keep HA from reusing a socket as Node expires it. Never replay a POST.
+    if (webhook) res.setHeader('Connection', 'close')
     const slug = webhook || match?.[1]
     if (!slug || (webhook && !oauth.config(slug)?.native)) throw new RequestError(404, 'Endpoint not found')
     const header = req.headers.authorization

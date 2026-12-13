@@ -234,6 +234,8 @@ test('MCP routes authenticate and isolate separate normalized accounts', { timeo
 
   addHistory(app.adapter(personal));
   assert.deepEqual(toolData(await app.tool(secondary, 'list_chats')).chats, []);
+  assertToolDenied(await app.tool(secondary, 'read_messages', { chatId: ALICE }));
+  await app.policy(secondary, ALICE, 'read');
   assert.deepEqual(toolData(await app.tool(secondary, 'read_messages', { chatId: ALICE })).messages, []);
 });
 
@@ -504,7 +506,8 @@ test('admin chat browsing returns five recent chats and searches contact-only ma
   const moreSearch = (await app.admin(path + '?offset=5&query=' + query)).body;
   assert.equal(search.chats.length, 5);
   assert.equal(search.hasMore, true);
-  assert.ok(moreSearch.chats.some(chat => chat.id === ALICE));
+  const matches = [...search.chats, ...moreSearch.chats].map(chat => chat.id);
+  assert.deepEqual(matches, [ALICE, ...Array.from({ length: 7 }, (_, n) => `123${n}@g.us`)]);
   assert.equal(moreSearch.hasMore, false);
 
   await app.policy(account, ALICE, 'read_send');

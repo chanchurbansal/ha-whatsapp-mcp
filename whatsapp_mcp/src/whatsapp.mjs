@@ -13,6 +13,11 @@ function normalizeId(value) {
   return serialized(value).replace(/@c\.us$/, '@s.whatsapp.net');
 }
 
+function authorId(author) {
+  // WhatsApp can qualify a group author with the sending device number.
+  return normalizeId(author).replace(/^(\d+):\d+(@(?:lid|s\.whatsapp\.net))$/, '$1$2');
+}
+
 function webId(value) {
   return normalizeId(value).replace(/@s\.whatsapp\.net$/, '@c.us');
 }
@@ -79,7 +84,7 @@ function toMessage(message, selfId) {
   if (!timestamp) return null;
   const type = mediaTypes.has(message.type) ? message.type : null;
   if (!type && typeof message.body !== 'string') return null;
-  const senderId = message.author ? normalizeId(message.author)
+  const senderId = message.author ? authorId(message.author)
     : message.fromMe ? selfId : from;
   return {
     id,
@@ -106,7 +111,6 @@ export function createWhatsAppAdapter({
   let generation = 0;
   let attempts = 0;
   let online = false;
-  let requiresRelink = false;
   let snapshotQueue = Promise.resolve();
   let forcedSnapshot;
   let snapshotRetryTimer;
@@ -115,9 +119,24 @@ export function createWhatsAppAdapter({
   const contactsById = new Map();
   const authDir = join(sessionDir, 'webjs-auth');
 
+  async function releaseBrowser(active) {
+    try {
+      await active?.destroy();
+    } catch (error) {
+      logFailure(logger, 'whatsapp.browser_cleanup', error, { account: slug }, 'warn');
+    }
+  }
+
   function reconnect({ reauthenticate = false, previousClient } = {}) {
     if (pendingStop) return Promise.resolve();
-    if (pendingReconnect) return pendingReconnect;
+    if (pendingReconnect) {
+      if (!previousClient) return pendingReconnect;
+      // Logout can arrive during initialize() of a replacement client.
+      const requested = generation;
+      return pendingReconnect.then(() => {
+        if (requested === generation) return reconnect({ reauthenticate, previousClient });
+      });
+    }
     const requestedGeneration = generation;
     const operation = (async () => {
       if (pendingStart) await pendingStart;
@@ -127,15 +146,10 @@ export function createWhatsAppAdapter({
       clearTimeout(retry);
       retry = undefined;
       online = false;
-      requiresRelink = false;
       const active = previousClient ?? client;
       client = undefined;
       onStatus({ state: 'connecting' });
-      try {
-        await active?.destroy();
-      } catch (error) {
-        logFailure(logger, 'whatsapp.browser_cleanup', error, { account: slug }, 'warn');
-      }
+      await releaseBrowser(active);
       if (reauthenticate) {
         try {
           await rm(authDir, { recursive: true, force: true });
@@ -158,10 +172,10 @@ export function createWhatsAppAdapter({
 
   function connectionErrorFacts(error) {
     const facts = classifyError(error)
-    const detail = `${error?.name ?? ''} ${error?.message ?? ''}`
+    const detail = `${error?.name ?? ''} ${error?.message ?? error ?? ''}`
     if (!facts.retryable && (/^(?:TimeoutError|ProtocolError|TargetCloseError)$/.test(error?.name ?? '')
-      || /target closed|browser has disconnected|navigation timeout|timed? ?out/i.test(detail))) {
-      error.retryable = true
+      || /target closed|browser has disconnected|navigation timeout|timed? ?out|onQRChangedEvent.*already exists|net::ERR_(?:NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|CONNECTION_RESET)/i.test(detail))) {
+      if (error instanceof Error) error.retryable = true
       return { ...facts, retryable: true }
     }
     return facts
@@ -191,7 +205,7 @@ export function createWhatsAppAdapter({
   }
 
   function scheduleReconnect(current, reason, error) {
-    if (current !== generation || requiresRelink || retry) return;
+    if (current !== generation || retry) return;
     const facts = connectionErrorFacts(error);
     if (error && !facts.retryable) {
       onStatus({ state: 'failed', error: publicErrorMessage(error, 'WhatsApp could not start. Check app logs.') });
@@ -205,6 +219,8 @@ export function createWhatsAppAdapter({
       attempt, delay_ms: delay, retryable: true, reason: String(reason || 'unknown') }));
     retry = setTimeout(() => {
       retry = undefined;
+      if (current !== generation || client) return;
+      generation += 1;
       void beginConnect().catch(retryError => logFailure(logger, 'whatsapp.connect_retry', retryError, { account: slug }));
     }, delay);
     retry.unref();
@@ -279,9 +295,9 @@ export function createWhatsAppAdapter({
       if (current === generation) await persist('whatsapp.chat_activity_persist', () =>
         onChats([{ id: value.chatId, lastActivity: value.timestamp }]))
     }
-    if (message.author) {
+    if (message.author && isPerson(value.senderId) && current === generation) {
       try {
-        const contact = await client.getContactById(webId(message.author));
+        const contact = await client.getContactById(webId(value.senderId));
         if (current === generation) await emitContact(contact);
       } catch (error) {
         logFailure(logger, 'whatsapp.message_author_lookup', error, { account: slug }, 'debug');
@@ -330,6 +346,7 @@ export function createWhatsAppAdapter({
   }
 
   async function connect(current) {
+    let active;
     onStatus({ state: 'connecting' });
     try {
       if (!library) {
@@ -346,7 +363,33 @@ export function createWhatsAppAdapter({
       await mkdir(sessionDir, { recursive: true, mode: 0o700 });
       if (current !== generation) return;
       logger.info(`Starting WhatsApp Web with Chromium at ${process.env.PUPPETEER_EXECUTABLE_PATH || 'Puppeteer default path'}`);
-      const active = new library.Client({
+      // whatsapp-web.js 1.34.8 normally continues injecting into the logged-out
+      // page after emitting disconnected. Our adapter already replaces that page.
+      class AccountClient extends library.Client {
+        _registerFramenavigatedHandler() {
+          if (this._framenavigatedRegistered) return;
+          this._framenavigatedRegistered = true;
+          this.pupPage.on('framenavigated', frame => {
+            if (client !== this || current !== generation || frame.parentFrame() !== null) return;
+            if (frame.url().includes('post_logout=1') || this.lastLoggedOut) {
+              this.emit('disconnected', 'LOGOUT');
+              return;
+            }
+            void this.refreshPage().catch(error => {
+              if (client !== this || current !== generation) return;
+              logFailure(logger, 'whatsapp.navigation', error, { account: slug }, 'warn');
+              this.emit('disconnected', 'navigation failed');
+            });
+          });
+        }
+
+        async refreshPage() {
+          const loaded = await this.pupPage.evaluate(() => typeof window.WWebJS !== 'undefined');
+          if (!loaded && client === this && current === generation) await this.inject();
+        }
+      }
+      active = new AccountClient({
+        authTimeoutMs: 90_000,
         authStrategy: new library.LocalAuth({
           clientId: 'whatsapp',
           dataPath: authDir,
@@ -386,7 +429,7 @@ export function createWhatsAppAdapter({
           .catch(error => scheduleSnapshotRetry(active, current, error)), 'whatsapp.snapshot', 'warn');
       });
       active.on('message_create', message => {
-        if (current !== generation) return;
+        if (client !== active || current !== generation) return;
         void track(emitMessage(message, current), 'whatsapp.message_event');
       });
       active.on('incoming_call', call => {
@@ -416,23 +459,23 @@ export function createWhatsAppAdapter({
           logger.warn('WhatsApp Web session was logged out; requesting a new pairing QR');
           void reconnect({ reauthenticate: true, previousClient: active }).catch(error => {
             logFailure(logger, 'whatsapp.reconnect_after_logout', error, { account: slug });
-            if (current === generation) onStatus({ state: 'failed', error: publicErrorMessage(error) });
           });
         } else {
-          onStatus({ state: 'connecting' });
-          logger.warn(`WhatsApp Web disconnected (${String(reason || 'unknown')}); requesting a fresh pairing QR`);
-          void reconnect({ reauthenticate: true, previousClient: active }).catch(error => {
-            logFailure(logger, 'whatsapp.reconnect_after_disconnect', error, { account: slug });
-            if (current === generation) onStatus({ state: 'failed', error: publicErrorMessage(error) });
-          });
+          // A retry must not join the failed initialize() while it is still settling.
+          void track(Promise.all([releaseBrowser(active), pendingStart]).then(() => scheduleReconnect(current, reason)),
+            'whatsapp.reconnect_after_disconnect');
         }
       });
 
       await active.initialize();
     } catch (error) {
       if (current === generation) {
+        // A disconnect during initialize already owns cleanup and recovery.
+        if (active && client !== active) return;
         client = undefined;
         online = false;
+        await releaseBrowser(active);
+        if (current !== generation) return;
         const facts = connectionErrorFacts(error)
         logFailure(logger, 'whatsapp.startup', error, { account: slug })
         onStatus({ state: facts.retryable ? 'disconnected' : 'failed',
@@ -477,7 +520,7 @@ export function createWhatsAppAdapter({
   return {
     async start() {
       if (pendingStop) await pendingStop;
-      if (client || retry || requiresRelink) return;
+      if (client || retry) return;
       await beginConnect();
     },
     reconnect,
