@@ -59,7 +59,7 @@ async function respondWithJson(response) {
   return body ? JSON.parse(body) : undefined;
 }
 
-async function fixture(t, { ingressOnly = false, nativeFetch } = {}) {
+async function fixture(t, { ingressOnly = false, nativeFetch, logger } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ha-whatsapp-mcp-'));
   const provider = fakeWhatsApp();
   let servers;
@@ -80,6 +80,7 @@ async function fixture(t, { ingressOnly = false, nativeFetch } = {}) {
       ingressOnly,
       adapterFactory: provider.adapterFactory,
       nativeFetch,
+      logger,
     });
     adminBase = `http://127.0.0.1:${servers.adminServer.address().port}`;
     mcpBase = `http://127.0.0.1:${servers.mcpServer.address().port}`;
@@ -675,3 +676,42 @@ test('reaction tool resolves the stored voice key after restart and enforces cha
   assert.equal(calls[0].permitted, true)
   assert.deepEqual(calls[0].addresses, [ALICE, ALICE_LID])
 })
+
+test('MCP 400 diagnostics classify rejected requests without recording client values', async t => {
+  const records = [];
+  const app = await fixture(t, { logger: { warn(line) {
+    if (line.includes('"event":"http_request"')) records.push(JSON.parse(line));
+  }, info() {}, error() {} } });
+  const account = await app.account('Example');
+  async function post(body, version) {
+    const response = await fetch(`${app.mcpBase}/mcp/whatsapp/${account.slug}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${account.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        ...(version && { 'mcp-protocol-version': version }),
+      },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    await response.text();
+    return response.status;
+  }
+  assert.equal(await post('{private-marker'), 400);
+  assert.equal(await post({ jsonrpc: '1.0', method: 'private-marker', params: null }), 400);
+  const list = { jsonrpc: '2.0', method: 'tools/list', id: 'private-marker' };
+  assert.equal(await post(list, 'private-marker'), 400);
+  assert.equal(await post(list, '2000-01-01'), 400);
+  assert.equal(await post({ jsonrpc: '2.0', method: 'notifications/initialized' }), 202);
+  assert.deepEqual(records.map(r => r.reason), [
+    'invalid_json', 'invalid_json_rpc', 'unsupported_protocol', 'unsupported_protocol',
+  ]);
+  assert.equal(records[1].rpc_method, 'other');
+  assert.equal(records[1].params_type, 'null');
+  assert.equal(records[2].protocol_version, 'other');
+  assert.equal(records[3].protocol_version, '2000-01-01');
+  assert.equal(records[3].rpc_method, 'tools/list');
+  assert.equal(records[3].id_type, 'string');
+  assert.ok(!JSON.stringify(records).includes('private-marker'));
+  assert.ok(!JSON.stringify(records).includes(account.token));
+});

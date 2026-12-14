@@ -446,6 +446,26 @@ export function createServer(account, logger, { authenticate = () => ({ account 
   return server
 }
 
+// Never log SDK error text, arbitrary method names, parameter values or request IDs from clients.
+const knownMethods = new Set([
+  'initialize', 'notifications/initialized', 'notifications/cancelled', 'ping',
+  'tools/list', 'tools/call', 'resources/list', 'resources/templates/list', 'resources/read',
+  'prompts/list', 'prompts/get',
+])
+
+function rejectionReason(message = '') {
+  if (message.startsWith('Bad Request: Unsupported protocol version')) return 'unsupported_protocol'
+  if (message === 'Parse error: Invalid JSON-RPC message') return 'invalid_json_rpc'
+  if (message.startsWith('Invalid Request: Batch must not exceed')) return 'batch_too_large'
+  if (message === 'Invalid Request: Only one initialization request is allowed') return 'batched_initialize'
+  return 'transport_rejected'
+}
+
+function fieldType(value) {
+  if (value === null) return 'null'
+  return Array.isArray(value) ? 'array' : typeof value
+}
+
 export function mcpHandler(accounts, logger, oauth) {
   return async (req, res) => {
     if (await oauth.routes(req, res) !== false) return
@@ -483,11 +503,24 @@ export function mcpHandler(accounts, logger, oauth) {
         error: { code: -32000, message: 'Method not allowed' } }, { Allow: 'POST' })
     }
 
+    req.mcpDiagnostics = { reason: 'invalid_json' }
     const parsedBody = await readJson(req, encodedLimit + 64 * 1024)
+    const version = req.headers['mcp-protocol-version']
+    req.mcpDiagnostics = {
+      reason: 'transport_rejected',
+      rpc_method: Array.isArray(parsedBody) ? 'batch'
+        : knownMethods.has(parsedBody?.method) ? parsedBody.method : 'other',
+      id_type: fieldType(parsedBody?.id),
+      params_type: fieldType(parsedBody?.params),
+      protocol_version: version === undefined ? 'absent' : /^\d{4}-\d{2}-\d{2}$/.test(version) ? version : 'other',
+    }
     // Reading a video may take time. Reject credentials rotated while the request was uploading.
     auth = authenticate()
     const server = createServer(auth.account, logger, { ...auth, authenticate, reference: req.requestId })
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
+    transport.onerror = error => {
+      req.mcpDiagnostics.reason = rejectionReason(error?.message)
+    }
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     await server.connect(transport)

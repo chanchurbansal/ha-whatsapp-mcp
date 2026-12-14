@@ -49,6 +49,8 @@ curl -i --max-time 15 "$mcp_url"
 
 ### Troubleshooting
 
+- For MCP HTTP 400s, check the `reason` in `http_request`. After JSON parsing, `rpc_method`, `id_type`, `params_type` and `protocol_version` help distinguish malformed requests from protocol negotiation failures. Unknown method names are masked. A rejected notification can occur alongside a successful tool call.
+
 - For a failed reaction, search for `reaction_lookup` and the request reference. The record distinguishes a missing message, mismatched target, lookup errors and a resolved target. A resolved lookup alone does not confirm the write. Check WhatsApp before retrying an unconfirmed update.
 
 - A search that runs for 12 seconds displays a timeout. Look for `directory_slow` in the app log for database work taking at least 100 ms. Compare its request ID with `http_request` to distinguish database latency from overall request time. Search timings omit the search text and contact names.

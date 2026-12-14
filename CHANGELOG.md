@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Classify HTTP 400 responses from MCP requests without recording payloads or credentials. Request validation and response codes are unchanged.
+
 ## 1.2.1
 
 - Resolve reactions using the original WhatsApp message key, including voice notes, linked contact addresses and group participants. Reconstruct keys for older messages.

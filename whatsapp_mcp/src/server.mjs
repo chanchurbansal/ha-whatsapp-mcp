@@ -28,6 +28,7 @@ function createListener(handler, logger, pending) {
       logEvent(logger, 'http_request', {
         request_id: req.requestId, route: routeName(req.url ?? ''), method: req.method,
         status: res.statusCode, elapsed_ms: elapsed, aborted: !res.writableFinished,
+        ...(res.statusCode === 400 && req.mcpDiagnostics),
       }, 'warn')
     })
     const request = handler(req, res)
