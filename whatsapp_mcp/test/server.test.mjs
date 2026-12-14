@@ -630,3 +630,21 @@ test('partial About failures and failed lookups return a diagnostic reference', 
   assert.match(failed.request_id, /^[a-f0-9-]{36}$/);
   assert.notEqual(failed.request_id, partial.request_id);
 });
+
+test('attachment links work across authenticated HTTP requests and restarts', async t => {
+  const app = await fixture(t);
+  const account = await app.account('testmedia');
+  const chatId = '100@g.us';
+  const adapter = app.adapter(account);
+  adapter.events.onMessages([{ chatId, id: 'test-file', timestamp: 100, mediaType: 'document' }]);
+  adapter.downloadAttachment = async () => ({ mimetype: 'application/pdf', data: 'AQID' });
+  await app.policy(account, chatId, 'read');
+  const tool = result(await app.tool(account, 'download_attachment', { chatId, messageId: 'test-file' }));
+  const { uri } = tool.content.find(block => block.type === 'resource_link');
+  await app.restart();
+  assert.equal((await app.mcp(account, 'resources/read', { uri }, '')).status, 401);
+  const read = await app.mcp(account, 'resources/read', { uri });
+  assert.deepEqual(result(read).contents, [{ uri, mimeType: 'application/pdf', blob: 'AQID' }]);
+  await app.policy(account, chatId, null);
+  assert.equal((await app.mcp(account, 'resources/read', { uri })).envelope.error.code, -32002);
+});

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Add explicit attachment downloads for permitted messages with native MCP image and audio blocks, embedded files and authenticated resource links.
+- Cache files per account with a configurable storage limit, least-recently-used eviction and automatic cleanup after 30 days without access.
+- Preserve existing linked sessions and add a private WhatsApp message key for future media lookups.
+
 ## 1.1.5
 
 - Fix incorrect contact names and slow searches when WhatsApp assigns alternate IDs. Maintain an indexed directory per profile and refresh only changed entries.
