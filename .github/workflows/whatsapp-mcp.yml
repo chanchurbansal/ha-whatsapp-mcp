@@ -1,0 +1,36 @@
+name: WhatsApp MCP checks
+on:
+  pull_request:
+    paths:
+      - 'whatsapp_mcp/**'
+      - '.github/workflows/whatsapp-mcp.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: whatsapp_mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --omit=dev
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+      - run: npm test
+      - name: Build the Home Assistant app and verify packaged dependencies
+        run: |
+          docker build -t whatsapp-mcp:test .
+          docker run --rm whatsapp-mcp:test node --input-type=module -e "
+            import './src/server.mjs'
+            import whatsapp from 'whatsapp-web.js'
+            import assert from 'node:assert/strict'
+            assert.equal(typeof whatsapp.Client.prototype.getMessageById, 'function')
+            assert.equal(typeof whatsapp.Message.prototype.downloadMedia, 'function')
+          "
