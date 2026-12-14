@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.5
+
+- Fix incorrect contact names and slow searches when WhatsApp assigns alternate IDs. Maintain an indexed directory per profile and refresh only changed entries.
+- Correct alternate-ID permission checks for message search, incoming feeds, calls and scheduled events. Earlier versions could return unrelated chats when a read rule was saved against an alternate ID.
+- Cancel superseded search requests, show progress and timeout feedback, and record slow database lookups without search text.
+- Skip repeated About requests when the linked browser lacks the required WhatsApp method. Keep the remaining contact details available.
+
 ## 1.1.4
 
 - Look up individual contacts directly and fall back to their chat. Report unavailable About data separately with a diagnostic reference.

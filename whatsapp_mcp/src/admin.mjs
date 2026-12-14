@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describeChat, RequestError } from './accounts.mjs'
 import { json, objectBody, readJson } from './http.mjs'
 import { isChatId } from './store.mjs'
-import { classifyError, logFailure, publicErrorMessage } from './diagnostics.mjs'
+import { classifyError, logEvent, logFailure, publicErrorMessage } from './diagnostics.mjs'
 
 const assets = new Map([
   ['/', ['text/html; charset=utf-8', readFileSync(new URL('./admin/index.html', import.meta.url))]],
@@ -112,9 +112,16 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
       if (!['all', 'default', 'read', 'read_send'].includes(permission)) {
         throw new RequestError(400, 'Permission must be all, default, read, or read_send')
       }
+      const started = performance.now()
       const matches = account.store.listPolicyCandidates(page, {
         recentOnly: !page.query && permission === 'all', permission,
       })
+      const elapsed = Math.round(performance.now() - started)
+      if (elapsed >= 100) logEvent(logger, 'directory_slow', {
+        request_id: req.requestId, account: account.slug, elapsed_ms: elapsed,
+        mode: page.query ? 'search' : permission === 'all' ? 'recent' : 'filter',
+        offset: page.offset, returned: Math.min(matches.length, page.limit - 1),
+      }, 'warn')
       return json(res, 200, { chats: matches.slice(0, page.limit - 1), hasMore: matches.length >= page.limit })
     }
     if (operation === 'chat-details' && method === 'GET') {

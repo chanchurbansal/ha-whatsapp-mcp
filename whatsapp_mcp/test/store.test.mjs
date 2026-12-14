@@ -156,3 +156,73 @@ test('incoming feed pages by first persistence, checks permissions, and signs du
   const other = fixture(t);
   assert.throws(() => other.decodeMessageCursor(cursor), /Invalid cursor/);
 });
+
+test('directory searches saved, alternate and chat names across late aliases without stale permissions', t => {
+  const s = fixture(t);
+  const page = { query: '', limit: 20, offset: 0 };
+  const find = query => s.listPolicyCandidates({ ...page, query });
+  s.saveContacts([{ id: ALICE, name: 'Public nickname' }, { id: ALICE_LID, savedName: 'Ｃａｆé  🌿' }]);
+  s.saveChats([{ id: ALICE, name: 'Local label', lastActivity: 1 }]);
+  s.setPolicy(ALICE, 'read_send');
+  s.setPolicy(ALICE_LID, 'read');
+  assert.equal(find('').length, 2);
+  s.saveAliases([{ lid: ALICE_LID, pn: ALICE }]);
+  for (const query of ['CAFÉ 🌿', 'public', 'local label', '+1 (555) 000-0201', ALICE_LID]) {
+    const rows = find(query);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, ALICE);
+    assert.equal(rows[0].name, 'Ｃａｆé  🌿');
+    assert.equal(rows[0].policy, 'read');
+  }
+  assert.equal(s.listContacts({ ...page, query: '🌿' }).length, 1);
+  assert.equal(s.knownName(ALICE_LID), 'Ｃａｆé  🌿');
+  s.setPolicy(ALICE, null);
+  assert.equal(s.listChats(page).length, 0);
+  assert.equal(s.listContacts(page).length, 0);
+  s.saveContacts([{ id: ALICE_LID, savedName: 'New label' }]);
+  assert.equal(find('café').length, 0);
+  assert.equal(find('NEW').length, 1);
+  s.saveMessages([{ chatId: ALICE_LID, id: 'one', timestamp: 5000 }]);
+  assert.equal(s.listPolicyCandidates(page, { recentOnly: true })[0].lastActivity, 5000);
+});
+
+test('directory survives reopen, forgets policy-only entries and handles repeated upserts', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'directory-test-'));
+  let s = openAccountStore(directory);
+  t.after(() => { s.close(); rmSync(directory, { recursive: true, force: true }); });
+  const page = { query: '', limit: 10, offset: 0 };
+  s.setPolicy(BOB, 'read');
+  assert.equal(s.listPolicyCandidates(page).length, 1);
+  s.setPolicy(BOB, null);
+  assert.equal(s.listPolicyCandidates(page).length, 0);
+  const row = { id: ALICE, savedName: '100%_literal' };
+  s.saveContacts([row, row, row]);
+  s.close();
+  s = openAccountStore(directory);
+  assert.equal(s.listPolicyCandidates({ ...page, query: '%_' }).length, 1);
+  assert.equal(s.listPolicyCandidates({ ...page, query: '_x' }).length, 0);
+  assert.equal(s.listContacts(page).length, 0);
+});
+
+test('multiple alternate IDs keep their own names and never inherit unrelated message permissions', t => {
+  const s = fixture(t);
+  const other = '200002@lid';
+  const now = Date.now();
+  const page = { limit: 10, offset: 0, query: 'fixture' };
+  // A rule created before an alias was learnt must apply to that identity alone.
+  s.setPolicy(ALICE_LID, 'read');
+  s.saveAliases([{ lid: ALICE_LID, pn: ALICE }, { lid: other, pn: BOB }]);
+  s.saveContacts([{ id: ALICE_LID, savedName: 'First fixture' }, { id: other, savedName: 'Second fixture' }]);
+  s.saveMessages([ALICE_LID, other, BOB, FAMILY].map((chatId, n) => ({
+    chatId, id: 'item-' + n, text: 'fixture', mediaType: 'call_log', timestamp: now,
+  })));
+  assert.deepEqual(s.searchMessages(page).map(x => x.chatId), [ALICE]);
+  assert.deepEqual(s.listSpecialMessages('call_log', page).map(x => x.chatId), [ALICE]);
+  const feed = () => s.listIncomingMessages({ position: 0, since: now - 100, limit: 10, now });
+  assert.deepEqual(feed().messages.map(x => x.chat_id), [ALICE]);
+  assert.deepEqual(s.listPolicyCandidates({ ...page, query: 'second' }).map(x => x.id), [BOB]);
+  assert.deepEqual(s.listContacts(page).map(x => x.name), ['First fixture']);
+  s.setPolicy(ALICE, null);
+  assert.deepEqual(s.searchMessages(page), []);
+  assert.deepEqual(feed().messages, []);
+});

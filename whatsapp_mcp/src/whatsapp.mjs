@@ -112,6 +112,7 @@ export function createWhatsAppAdapter({
   let generation = 0;
   let attempts = 0;
   let online = false;
+  const unsupportedAbout = new WeakSet();
   let snapshotQueue = Promise.resolve();
   let forcedSnapshot;
   let snapshotRetryTimer;
@@ -649,10 +650,14 @@ export function createWhatsAppAdapter({
         contact = await chat?.getContact?.();
       }
       if (!contact) throw new Error('Live contact unavailable');
+      if (unsupportedAbout.has(active)) return { about: null, aboutUnavailable: true };
       try {
         const about = await contact.getAbout();
         return { about: typeof about === 'string' && about ? about : null };
       } catch (error) {
+        // Some WhatsApp Web builds removed the getStatus method used by getAbout().
+        // Avoid repeating a known unsupported call until the browser is replaced.
+        if (/getStatus is not a function/.test(error?.message ?? '')) unsupportedAbout.add(active);
         logFailure(logger, 'whatsapp.contact_about', error, context, 'warn');
         return { about: null, aboutUnavailable: true };
       }

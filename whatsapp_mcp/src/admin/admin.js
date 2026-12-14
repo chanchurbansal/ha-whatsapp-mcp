@@ -8,7 +8,8 @@ let active
 let nextOffset = 0
 let searchTimer
 let filterRemovalTimer
-let snapshotRefreshingSlug
+const refreshing = new Set()
+let chatController
 let pollFailures = 0
 let pollTimer
 let polling = false
@@ -17,8 +18,8 @@ let chatsRequest = 0
 let detailsRequest = 0
 let accountsRequest = 0
 
-async function api(path, method = 'GET', data) {
-  const options = { method, credentials: 'same-origin' }
+async function api(path, method = 'GET', data, signal) {
+  const options = { method, credentials: 'same-origin', signal }
   const operation = `${method} ${new URL(`./api/accounts${path}`, import.meta.url).pathname}`
   if (method !== 'GET') {
     options.headers = { 'Content-Type': 'application/json', 'X-HA-WhatsApp-Admin': '1' }
@@ -57,6 +58,8 @@ function activate(account, updateSettings) {
   el('account').hidden = !account
   el('chat-settings').hidden = !account
   if (changed) {
+    cancelChatRequest()
+    el('snapshot-status').textContent = refreshing.has(account?.slug) ? 'Refreshing chats and contacts…' : ''
     showOAuth({})
     if (account) loadOAuth(account.slug).catch(showError)
   }
@@ -68,7 +71,7 @@ function activate(account, updateSettings) {
   el('state').textContent = [account.state.replaceAll('_', ' '), account.error, account.warning].filter(Boolean).join(' · ')
   el('reconnect').hidden = account.state === 'connected' || account.pairingAvailable
   el('pairing').hidden = !account.pairingAvailable
-  el('refresh-snapshot').disabled = account.state !== 'connected' || snapshotRefreshingSlug === account.slug
+  el('refresh-snapshot').disabled = account.state !== 'connected' || refreshing.has(account.slug)
   if (account.pairingAvailable && (changed || pairingChanged)) updateQr()
   if (changed || updateSettings) {
     el('allow-create-group').checked = account.allowCreateGroup
@@ -184,10 +187,31 @@ async function saveChatPermission(chat, policy, group, selected) {
   }
 }
 
+function cancelChatRequest() {
+  chatsRequest += 1
+  clearTimeout(searchTimer)
+  chatController?.abort()
+}
+
+function fetchChats(slug, params) {
+  const controller = new AbortController()
+  chatController = controller
+  const timeout = setTimeout(() => controller.abort(), 12_000)
+  return api(`/${slug}/chats?${params}`, 'GET', undefined, controller.signal)
+    .catch(error => {
+      if (controller.signal.aborted) throw new Error('Search timed out. Try again or check the app log.')
+      throw error
+    })
+    .finally(() => {
+      clearTimeout(timeout)
+      if (chatController === controller) chatController = undefined
+    })
+}
+
 async function loadChats({ append = false } = {}) {
   if (!active) return
-  clearTimeout(searchTimer)
-  const request = ++chatsRequest
+  cancelChatRequest()
+  const request = chatsRequest
   const query = chatSearch.value.trim()
   const permission = permissionFilter.value
   const list = el('chats')
@@ -202,12 +226,14 @@ async function loadChats({ append = false } = {}) {
     more.hidden = true
   }
   list.setAttribute('aria-busy', 'true')
-  status.hidden = true
+  status.textContent = query ? 'Searching…' : 'Loading chats…'
+  status.hidden = false
   more.disabled = true
   try {
     const params = new URLSearchParams({ query, offset: String(nextOffset), permission })
-    const { chats, hasMore } = await api(`/${active.slug}/chats?${params}`)
+    const { chats, hasMore } = await fetchChats(active.slug, params)
     if (request !== chatsRequest) return
+    status.hidden = true
     list.append(...chats.map(chatRow))
     nextOffset += chats.length
     more.hidden = !hasMore
@@ -236,13 +262,14 @@ async function refreshVisibleChats({ quiet = false } = {}) {
   const slug = active.slug
   const query = chatSearch.value.trim()
   const permission = permissionFilter.value
+  if (nextOffset > 1000) return
   const loadedCount = Math.max(nextOffset, 5)
   const more = el('load-more')
   list.setAttribute('aria-busy', 'true')
 
   try {
     const params = new URLSearchParams({ query, offset: '0', permission, limit: String(loadedCount) })
-    const { chats: refreshed, hasMore } = await api(`/${slug}/chats?${params}`)
+    const { chats: refreshed, hasMore } = await fetchChats(slug, params)
     if (request !== chatsRequest || active?.slug !== slug) return
     list.replaceChildren(...refreshed.map(chatRow))
     nextOffset = refreshed.length
@@ -428,7 +455,7 @@ el('refresh-snapshot').addEventListener('click', async () => {
   const slug = active?.slug
   const button = el('refresh-snapshot')
   if (!slug || button.disabled) return
-  snapshotRefreshingSlug = slug
+  refreshing.add(slug)
   button.disabled = true
   el('snapshot-status').textContent = `Refreshing chats and contacts for ${active.name}…`
   try {
@@ -439,13 +466,15 @@ el('refresh-snapshot').addEventListener('click', async () => {
   } catch (error) {
     if (active?.slug === slug) el('snapshot-status').textContent = `Chat and contact refresh failed: ${error.message}`
   } finally {
-    if (snapshotRefreshingSlug === slug) snapshotRefreshingSlug = undefined
+    refreshing.delete(slug)
     if (active?.slug === slug) button.disabled = active.state !== 'connected'
   }
 })
 chatSearch.addEventListener('input', () => {
-  clearTimeout(searchTimer)
-  chatsRequest += 1
+  cancelChatRequest()
+  el('chats').setAttribute('aria-busy', 'true')
+  el('chat-list-status').textContent = 'Searching…'
+  el('chat-list-status').hidden = false
   el('load-more').disabled = true
   searchTimer = setTimeout(() => loadChats(), 180)
 })

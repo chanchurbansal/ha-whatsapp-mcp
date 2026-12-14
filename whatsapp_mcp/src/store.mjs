@@ -1,3 +1,4 @@
+import { openDirectory } from './directory.mjs'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -193,50 +194,15 @@ export function openAccountStore(accountDir) {
     DELETE FROM chat_policy WHERE id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?)
   `)
 
-  function allowedRows(source, { query, limit, offset }, administrative = false, recent = false, permission = 'all') {
-    // Filter before pagination, so neither the results nor page boundaries reveal blocked rows.
-    const sql = `
-      WITH canonical_rows AS (
-        SELECT coalesce(aliases.pn, source.id) AS id, coalesce(
-          CASE WHEN coalesce(aliases.pn, source.id) LIKE '%@g.us' THEN
-            max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END)
-          END, (
-          SELECT coalesce(savedName, name) FROM contacts WHERE contacts.id = coalesce(aliases.pn, source.id)
-          ORDER BY contacts.id LIMIT 1
-        ), (
-          SELECT coalesce(savedName, name) FROM contacts WHERE contacts.id IN (
-            SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, source.id)
-          ) ORDER BY contacts.id LIMIT 1
-        ), max(CASE WHEN source.id = coalesce(aliases.pn, source.id) THEN source.name END),
-          max(source.name)) AS name${recent ? ', max(source.lastActivity) AS lastActivity' : ''}
-        FROM (${source}) AS source LEFT JOIN aliases ON aliases.lid = source.id
-        GROUP BY coalesce(aliases.pn, source.id)
-      ),
-      results AS (
-        SELECT id, name${recent ? ', lastActivity' : ', NULL AS lastActivity'}, (
-          SELECT policy FROM chat_policy
-          WHERE chat_policy.id = canonical_rows.id OR chat_policy.id IN (
-            SELECT lid FROM aliases WHERE pn = canonical_rows.id
-          )
-          ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1
-        ) AS policy FROM canonical_rows
-      )
-      SELECT id, name${recent ? ', lastActivity' : ''}${administrative ? ', policy' : ''} FROM results
-      WHERE (instr(search_key(id), search_key(?)) > 0 OR instr(search_key(name), search_key(?)) > 0
-        OR (? <> '' AND id LIKE '%@s.whatsapp.net' AND instr(id, ?) > 0))
-      ${administrative
-    ? "AND (? = 'all' OR (? = 'default' AND policy IS NULL) OR policy = ?)"
-    : "AND coalesce(policy, 'block') IN ('read', 'read_send')"}
-      ORDER BY ${recent ? 'lastActivity DESC, ' : ''}search_key(coalesce(name, id)), id LIMIT ? OFFSET ?
-    `
-    const term = query.trim()
-    const digits = /^\+?[0-9 ()-]+$/.test(term) ? term.replace(/[^0-9]/g, '') : ''
-    const filters = [term, term, digits, digits]
-    const args = administrative
-      ? [...filters, permission, permission, permission, limit, offset]
-      : [...filters, limit, offset]
-    return db.prepare(sql).all(...args)
-  }
+  // The outer message alias and its sibling addresses must have distinct SQL names.
+  // Reusing the same name here would compare each phone number with itself.
+  const messagePolicy = `(SELECT p.policy FROM chat_policy p
+    WHERE p.id = coalesce(message_alias.pn, messages.chatId)
+       OR p.id IN (SELECT sibling.lid FROM aliases sibling
+                   WHERE sibling.pn = coalesce(message_alias.pn, messages.chatId))
+    ORDER BY CASE p.policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1)`
+
+  const directory = openDirectory(db)
 
   return {
     canonical,
@@ -295,7 +261,7 @@ export function openAccountStore(accountDir) {
       db.prepare('INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
         .run('snapshot_state', JSON.stringify({ ownerId, syncedAt }))
     },
-    listChats: page => allowedRows('SELECT id, name, lastActivity FROM chats', page, false, true),
+    listChats: page => directory.search('chats', page),
     listCommunityGroups() {
       return db.prepare(`
         SELECT child.parentGroupId AS communityId,
@@ -313,23 +279,10 @@ export function openAccountStore(accountDir) {
         ORDER BY search_key(communityName), search_key(groupName), groupId
       `).all()
     },
-    listContacts: page => allowedRows('SELECT id, coalesce(savedName, name) AS name FROM contacts', page),
-    listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) => allowedRows(
-      recentOnly ? 'SELECT id, name, lastActivity FROM chats' : `
-        SELECT id, name FROM chats UNION ALL SELECT id, coalesce(savedName, name) AS name FROM contacts
-        UNION ALL SELECT id, NULL FROM chat_policy
-      `, page, true, recentOnly, permission),
-    knownName(id) {
-      const key = canonical(id)
-      return db.prepare(`
-        SELECT name FROM (
-          SELECT id, coalesce(savedName, name) AS name FROM contacts
-          UNION ALL SELECT id, name FROM chats
-        )
-        WHERE name IS NOT NULL AND (id = ? OR id IN (SELECT lid FROM aliases WHERE pn = ?))
-        LIMIT 1
-      `).get(key, key)?.name ?? null
-    },
+    listContacts: page => directory.search('contacts', page),
+    listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) =>
+      directory.search(recentOnly ? 'recent' : 'admin', page, permission),
+    knownName: id => directory.knownName(canonical(id)),
     readMessages(id, { query, limit, offset }) {
       const key = canonical(id)
       const rows = db.prepare(`
@@ -348,17 +301,14 @@ export function openAccountStore(accountDir) {
     searchMessages({ query, limit, offset }) {
       const rows = db.prepare(`
         WITH visible AS (
-          SELECT messages.id, coalesce(aliases.pn, messages.chatId) AS chatId,
+          SELECT messages.id, coalesce(message_alias.pn, messages.chatId) AS chatId,
             messages.senderId, messages.text, messages.timestamp, messages.fromMe, messages.mediaType,
             row_number() OVER (
-              PARTITION BY coalesce(aliases.pn, messages.chatId), messages.id
+              PARTITION BY coalesce(message_alias.pn, messages.chatId), messages.id
               ORDER BY messages.ingestion_seq
             ) AS duplicate_rank,
-            (SELECT policy FROM chat_policy
-              WHERE chat_policy.id = coalesce(aliases.pn, messages.chatId)
-                OR chat_policy.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, messages.chatId))
-              ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1) AS policy
-          FROM messages LEFT JOIN aliases ON aliases.lid = messages.chatId
+            ${messagePolicy} AS policy
+          FROM messages LEFT JOIN aliases message_alias ON message_alias.lid = messages.chatId
           WHERE instr(search_key(messages.text), search_key(?)) > 0
         )
         SELECT id, chatId, senderId, text, timestamp, fromMe, mediaType FROM visible
@@ -370,17 +320,14 @@ export function openAccountStore(accountDir) {
     listSpecialMessages(type, { limit, offset }) {
       const rows = db.prepare(`
         WITH visible AS (
-          SELECT messages.id, coalesce(aliases.pn, messages.chatId) AS chatId,
+          SELECT messages.id, coalesce(message_alias.pn, messages.chatId) AS chatId,
             messages.senderId, messages.text, messages.timestamp, messages.fromMe, messages.mediaType,
             row_number() OVER (
-              PARTITION BY coalesce(aliases.pn, messages.chatId), messages.id
+              PARTITION BY coalesce(message_alias.pn, messages.chatId), messages.id
               ORDER BY messages.ingestion_seq
             ) AS duplicate_rank,
-            (SELECT policy FROM chat_policy
-              WHERE chat_policy.id = coalesce(aliases.pn, messages.chatId)
-                OR chat_policy.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, messages.chatId))
-              ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1) AS policy
-          FROM messages LEFT JOIN aliases ON aliases.lid = messages.chatId
+            ${messagePolicy} AS policy
+          FROM messages LEFT JOIN aliases message_alias ON message_alias.lid = messages.chatId
           WHERE messages.mediaType = ?
         )
         SELECT id, chatId, senderId, text, timestamp, fromMe, mediaType FROM visible
@@ -414,17 +361,14 @@ export function openAccountStore(accountDir) {
       const eligible = db.prepare(`
         WITH canonical AS (
           SELECT messages.ingestion_seq, messages.id,
-            coalesce(aliases.pn, messages.chatId) AS chatId, messages.timestamp, messages.fromMe,
+            coalesce(message_alias.pn, messages.chatId) AS chatId, messages.timestamp, messages.fromMe,
             messages.mediaType, messages.senderId, messages.firstSeenAt,
-            (SELECT policy FROM chat_policy
-              WHERE chat_policy.id = coalesce(aliases.pn, messages.chatId)
-                OR chat_policy.id IN (SELECT lid FROM aliases WHERE pn = coalesce(aliases.pn, messages.chatId))
-              ORDER BY CASE policy WHEN 'read' THEN 0 ELSE 1 END LIMIT 1) AS policy,
+            ${messagePolicy} AS policy,
             row_number() OVER (
-              PARTITION BY coalesce(aliases.pn, messages.chatId), messages.id
+              PARTITION BY coalesce(message_alias.pn, messages.chatId), messages.id
               ORDER BY messages.ingestion_seq
             ) AS duplicate_rank
-          FROM messages LEFT JOIN aliases ON aliases.lid = messages.chatId
+          FROM messages LEFT JOIN aliases message_alias ON message_alias.lid = messages.chatId
           WHERE messages.firstSeenAt IS NOT NULL AND messages.firstSeenAt >= ? AND messages.timestamp >= ?
         )
         SELECT ingestion_seq, chatId, id, senderId, timestamp, fromMe, mediaType, firstSeenAt

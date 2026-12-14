@@ -20,7 +20,7 @@ The account panel also has a **Delete account** action. After confirmation, it r
 
 Clients on the Home Assistant App network can use the app's internal hostname and MCP port 8098. For clients outside the app network, configure the optional MCP port mapping and use HTTPS through a trusted reverse proxy or a private encrypted network. The Home Assistant web UI is served through ingress separately from MCP.
 
-In **Chats**, the five most recent chats appear first and update automatically every five seconds while the page is open. Search by name, emoji in the name, or phone number to see matches instead. Select **Load more** to reveal more entries. Select a chat to see a contact’s **About** or a group’s description and members. Use the three-way control beside each chat to set Blocked, Read only, or Read and send. If a permission filter is selected, a chat switched out of that filter remains visible for five seconds.
+In **Chats**, the five most recent chats appear first and update automatically every five seconds while the page is open. Search saved names, profile names, chat titles, emoji or formatted phone numbers. Each account builds a temporary SQLite directory on first use, then updates changed entries. The first lookup after a restart or full sync can take longer. Select **Load more** to reveal more entries. Select a chat to see a contact’s **About** or a group’s description and members. Use the three-way control beside each chat to set Blocked, Read only, or Read and send. If a permission filter is selected, a chat switched out of that filter remains visible for five seconds.
 
 ## Connect an MCP client
 
@@ -48,6 +48,8 @@ curl -i --max-time 15 "$mcp_url"
 - **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
 
 ### Troubleshooting
+
+- A search that runs for 12 seconds displays a timeout. Look for `directory_slow` in the app log for database work taking at least 100 ms. Compare its request ID with `http_request` to distinguish database latency from overall request time. Search timings omit the search text and contact names.
 
 - Run `get_connection_status` for the affected profile. The last 32 connection events are held in memory until the app restarts. The status reflects WhatsApp Web events. A cached chat list alone cannot establish connectivity.
 - Search **Settings → Apps → WhatsApp MCP → Log** for the request reference or `request_id`. Look for `whatsapp.connection` events with the same account and generation. Elapsed times start when that connection attempt begins. Network errors for web.whatsapp.com are sampled once per minute per browser. Compare their timestamps with Home Assistant DNS and host logs.

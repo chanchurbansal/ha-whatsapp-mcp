@@ -379,3 +379,21 @@ test('a late snapshot failure cannot overwrite a disconnected state', async t =>
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(statuses.at(-1).state, 'disconnected');
 });
+
+test('a missing getStatus method disables only About for the current browser', async t => {
+  const { adapter, clients } = await createFixture(t);
+  let calls = 0;
+  const client = clients[0];
+  client.emit('ready');
+  client.getContactById = async () => ({
+    getAbout: async () => { calls++; throw new TypeError('window.require(...).getStatus is not a function'); },
+  });
+  for (const id of ['123@lid', '456@lid']) {
+    assert.equal((await adapter.chatDetails(id)).aboutUnavailable, true);
+  }
+  assert.equal(calls, 1);
+  await adapter.reconnect();
+  clients[1].emit('ready');
+  clients[1].getContactById = async () => ({ getAbout: async () => 'available' });
+  assert.equal((await adapter.chatDetails('123@lid')).about, 'available');
+});
