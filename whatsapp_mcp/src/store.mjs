@@ -287,12 +287,16 @@ export function openAccountStore(accountDir) {
     listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) =>
       directory.search(recentOnly ? 'recent' : 'admin', page, permission),
     knownName: id => directory.knownName(canonical(id)),
-    attachmentSource(chatId, messageId) {
+    messageAddresses(chatId) {
+      const key = canonical(chatId)
+      return [key, ...db.prepare('SELECT lid FROM aliases WHERE pn = ? ORDER BY lid').all(key).map(row => row.lid)]
+    },
+    messageSource(chatId, messageId) {
       const key = canonical(chatId)
       return db.prepare(`
         SELECT chatId, id, webId, fromMe, senderId FROM messages
         WHERE id = ? AND (chatId = ? OR chatId IN (SELECT lid FROM aliases WHERE pn = ?))
-        ORDER BY timestamp DESC, chatId LIMIT 1
+        ORDER BY webId IS NOT NULL DESC, timestamp DESC, chatId LIMIT 1
       `).get(messageId, key, key)
     },
     readMessages(id, { query, limit, offset }) {

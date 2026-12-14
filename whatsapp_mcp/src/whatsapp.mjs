@@ -37,6 +37,25 @@ async function findMessageInChat(client, chatId, messageId) {
   return null
 }
 
+// WhatsApp keys include the original remote address and sometimes a group participant.
+// Only use server-side addresses and metadata from this account's message store.
+function messageKeys({ chatId, id, fromMe, senderId }) {
+  const base = `${Boolean(fromMe)}_${webId(chatId)}_${id}`
+  return chatId.endsWith('@g.us') && isPerson(senderId ?? '')
+    ? [`${base}_${webId(senderId)}`, base] : [base]
+}
+
+function reactionKeys(source, addresses) {
+  const keys = new Set(source.webId ? [source.webId] : [])
+  const directions = source.fromMe == null ? [false, true] : [Boolean(source.fromMe)]
+  for (const chatId of new Set([source.chatId, ...addresses])) {
+    for (const fromMe of directions) {
+      for (const key of messageKeys({ ...source, chatId, fromMe })) keys.add(key)
+    }
+  }
+  return keys
+}
+
 function isPerson(id) {
   return /@(?:lid|s\.whatsapp\.net)$/.test(id);
 }
@@ -93,7 +112,7 @@ function toMessage(message, selfId) {
     timestamp,
     fromMe: Boolean(message.fromMe),
     text: typeof message.body === 'string' ? message.body : '',
-    ...(message.hasMedia && message.id._serialized ? { webId: message.id._serialized } : {}),
+    ...(message.id._serialized ? { webId: message.id._serialized } : {}),
     ...(type ? { mediaType: ({ ptt: 'audio', poll_creation: 'poll', scheduled_event_creation: 'event' })[type] ?? type } : {}),
   };
 }
@@ -685,11 +704,7 @@ export function createWhatsAppAdapter({
     async downloadAttachment({ chatId, id, webId: serializedId, fromMe, senderId }) {
       const active = connectedClient()
       // Older rows predate storage of the full WhatsApp key, including group participant.
-      const base = `${Boolean(fromMe)}_${webId(chatId)}_${id}`
-      const keys = serializedId ? [serializedId] : [base]
-      if (!serializedId && chatId.endsWith('@g.us') && isPerson(senderId ?? '')) {
-        keys.unshift(`${base}_${webId(senderId)}`)
-      }
+      const keys = serializedId ? [serializedId] : messageKeys({ chatId, id, fromMe, senderId })
       for (const key of keys) {
         const message = await active.getMessageById(key)
         if (active !== connectedClient()) throw new Error('Session changed')
@@ -777,14 +792,55 @@ export function createWhatsAppAdapter({
       }
       return message.getPollVotes();
     },
-    async reactToMessage(chatId, messageId, emoji) {
-      const active = connectedClient();
-      const message = await findMessageInChat(active, chatId, messageId)
-      if (!message) {
-        throw new Error('Message was not found in the requested chat.');
+    async reactToMessage(source, emoji, addresses, authorized, requestId) {
+      const active = connectedClient()
+      let attempts = 0
+      let lookupErrors = 0
+      let lastFailure
+      let mismatches = 0
+      const report = outcome => logEvent(logger, 'reaction_lookup', {
+        request_id: requestId, outcome, attempts, lookup_errors: lookupErrors, mismatches,
+        saved_key: Boolean(source.webId), alternate_addresses: addresses.length > 1,
+        ...(lastFailure ? { last_failure: lastFailure } : {}),
+      }, outcome === 'resolved' ? 'info' : 'warn')
+
+      for (const key of reactionKeys(source, addresses)) {
+        attempts++
+        let message
+        try {
+          message = await active.getMessageById(key)
+        } catch (error) {
+          lastFailure = classifyError(error).retryable ? 'transient' : 'provider_error'
+          lookupErrors++
+          continue
+        }
+        if (!message) continue
+        if (!addresses.includes(messageChatId(message)) || message.id?.id !== source.id ||
+            (source.fromMe != null && Boolean(message.fromMe) !== Boolean(source.fromMe)) ||
+            (source.chatId.endsWith('@g.us') && source.senderId && message.author &&
+              authorId(message.author) !== source.senderId)) {
+          mismatches++
+          continue
+        }
+        if (active !== connectedClient() || !authorized()) {
+          report('authorization_changed')
+          throw new Error('Session or chat permission changed before reacting.')
+        }
+        report('resolved')
+        // A failed write may have reached WhatsApp. Never retry it with a second key.
+        try {
+          await message.react(emoji)
+        } catch (cause) {
+          const error = new Error('WhatsApp did not confirm the reaction.', { cause })
+          error.publicMessage = 'Check the reaction in WhatsApp before retrying. The update could not be confirmed.'
+          throw error
+        }
+        return { id: source.id }
       }
-      await message.react(emoji);
-      return { id: messageId };
+      report(mismatches ? 'target_mismatch' : lookupErrors ? 'lookup_failed' : 'not_found')
+      const error = new Error('Unable to resolve the reaction target.')
+      error.publicMessage = 'WhatsApp could not locate the selected message. No reaction was sent.'
+      throw error
     },
     async createGroup(subject, participantIds) {
       const active = connectedClient();

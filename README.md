@@ -49,6 +49,8 @@ curl -i --max-time 15 "$mcp_url"
 
 ### Troubleshooting
 
+- For a failed reaction, search for `reaction_lookup` and the request reference. The record distinguishes a missing message, mismatched target, lookup errors and a resolved target. A resolved lookup alone does not confirm the write. Check WhatsApp before retrying an unconfirmed update.
+
 - A search that runs for 12 seconds displays a timeout. Look for `directory_slow` in the app log for database work taking at least 100 ms. Compare its request ID with `http_request` to distinguish database latency from overall request time. Search timings omit the search text and contact names.
 
 - Run `get_connection_status` for the affected profile. The last 32 connection events are held in memory until the app restarts. The status reflects WhatsApp Web events. A cached chat list alone cannot establish connectivity.
@@ -75,7 +77,7 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
 | `send_message` | Send text or supported media, optionally as a reply or with permitted contact mentions. Include WhatsApp `@number` markers in the text for IDs passed in `mentions`. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit approval of the exact chat, content, quoted message, media, and mentions before each call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
 | `send_poll`, `vote_in_poll`, `get_poll_results` | Create polls, vote, and read poll votes in permitted chats. Writes require Read and send permission and explicit approval for each action. |
-| `react_to_message` | Add or remove an emoji reaction in a permitted chat. Requires Read and send permission and explicit approval of the target and emoji. |
+| `react_to_message` | Add or replace a reaction on a message or voice note using its chat ID and message ID. Pass an empty emoji to remove your reaction. Requires Read and send permission and explicit approval of the target and emoji. |
 | `create_event`, `respond_to_event`, `list_events` | Create scheduled events, RSVP, and list event messages available in the local cache. Event listing reflects synced messages from this release onward; older cached rows are not backfilled. Writes require Read and send permission and explicit approval. |
 | `list_calls` | Read locally tracked call records from permitted chats. Incoming-call tracking begins with this release and does not backfill older calls. WhatsApp Web does not provide complete call outcomes or duration through the event. |
 | `list_community_groups` | List permitted synced groups linked to a permitted community when WhatsApp Web provides that relationship. Use **Refresh chats and contacts** to sync relationships. Community support in the underlying library is incomplete. |

@@ -110,8 +110,8 @@ test('the adapter imports incoming and outgoing message_create events with norma
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(messages, [
-    { id: 'incoming-id', chatId: '333@s.whatsapp.net', senderId: '333@s.whatsapp.net', timestamp: 100_000, fromMe: false, text: 'hello' },
-    { id: 'outgoing-id', chatId: '333@s.whatsapp.net', senderId: '555@s.whatsapp.net', timestamp: 101_000, fromMe: true, text: 'reply' },
+    { id: 'incoming-id', webId: 'false_333@c.us_incoming-id', chatId: '333@s.whatsapp.net', senderId: '333@s.whatsapp.net', timestamp: 100_000, fromMe: false, text: 'hello' },
+    { id: 'outgoing-id', webId: 'true_333@c.us_outgoing-id', chatId: '333@s.whatsapp.net', senderId: '555@s.whatsapp.net', timestamp: 101_000, fromMe: true, text: 'reply' },
   ]);
 });
 
@@ -421,4 +421,72 @@ test('attachments use exact group keys and reject unrelated or protected message
     assert.equal(await adapter.downloadAttachment(messages[0]), null)
   }
   assert.equal(calls, 1)
+})
+
+test('voice reactions use the stored key, without downloading audio or removing an existing reaction first', async t => {
+  const { adapter, clients, messages } = await createFixture(t)
+  const client = clients[0]
+  client.emit('ready')
+  const calls = []
+  const voice = {
+    type: 'ptt', from: '111@lid', fromMe: false, timestamp: 100, hasMedia: true,
+    id: { id: 'note', _serialized: 'false_111@lid_note' },
+    async react(emoji) { calls.push(emoji) },
+    async downloadMedia() { assert.fail('Unexpected download') },
+  }
+  client.emit('message_create', voice)
+  await new Promise(resolve => setImmediate(resolve))
+  const keys = []
+  client.getMessageById = async key => {
+    keys.push(key)
+    return key === voice.id._serialized ? voice : null
+  }
+  for (const emoji of ['👍', '❤️', '']) {
+    const result = await adapter.reactToMessage(messages[0], emoji, ['222@s.whatsapp.net', '111@lid'], () => true)
+    assert.deepEqual(result, { id: 'note' })
+  }
+  assert.deepEqual(calls, ['👍', '❤️', ''])
+  assert.deepEqual(keys, Array(3).fill(voice.id._serialized))
+})
+
+test('legacy reactions resolve phone aliases and group participants, including outgoing notes', async t => {
+  const { adapter, clients } = await createFixture(t)
+  const client = clients[0]
+  client.emit('ready')
+  const written = []
+  for (const [chatId, key, from, to, fromMe, senderId] of [
+    ['222@s.whatsapp.net', 'false_111@lid_note', '111@lid', '555@c.us', false, '111@lid'],
+    ['123@g.us', 'false_123@g.us_note_444@lid', '123@g.us', '555@c.us', false, '444@lid'],
+    ['222@s.whatsapp.net', 'true_222@c.us_note', '555@c.us', '222@c.us', true, '555@s.whatsapp.net'],
+  ]) {
+    client.getMessageById = async candidate => {
+      if (candidate !== key) throw new Error('Missing key')
+      return { id: { id: 'note' }, from, fromMe, to, author: senderId, react: async () => written.push(key) }
+    }
+    const aliases = chatId.endsWith('@g.us') ? [chatId] : [chatId, '111@lid']
+    await adapter.reactToMessage({ chatId, id: 'note', fromMe, senderId }, '❤️', aliases, () => true)
+  }
+  assert.equal(written.length, 3)
+})
+
+test('reject wrong targets and revoked permissions, and never repeat an uncertain reaction write', async t => {
+  const { adapter, clients } = await createFixture(t)
+  const client = clients[0]
+  client.emit('ready')
+  let writes = 0
+  const source = { chatId: '123@g.us', id: 'note', senderId: '456@lid', fromMe: false }
+  const message = {
+    id: { id: 'note' }, from: source.chatId, author: source.senderId, fromMe: false,
+    async react() { writes++; throw new Error('write outcome unknown') },
+  }
+  const run = (authorized = true) => adapter.reactToMessage(source, '👍', [source.chatId], () => authorized)
+  for (const change of [{ from: '999@g.us' }, { id: { id: 'other' } }, { fromMe: true }, { author: '789@lid' }]) {
+    client.getMessageById = async () => ({ ...message, ...change })
+    await assert.rejects(run(), /resolve/)
+  }
+  client.getMessageById = async () => message
+  await assert.rejects(run(false), /permission changed/)
+  assert.equal(writes, 0)
+  await assert.rejects(run(), /did not confirm the reaction/)
+  assert.equal(writes, 1)
 })

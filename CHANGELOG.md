@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Resolve reactions using the original WhatsApp message key, including voice notes, linked contact addresses and group participants. Reconstruct keys for older messages.
+- Recheck the target, session and send permission before reacting. An empty emoji now removes the current reaction.
+- Add request-linked lookup diagnostics and never automatically repeat a reaction write.
+
 ## 1.2.0
 
 - Add explicit attachment downloads for permitted messages with native MCP image and audio blocks, embedded files and authenticated resource links.

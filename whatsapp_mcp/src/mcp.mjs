@@ -269,7 +269,7 @@ export function createServer(account, logger, { authenticate = () => ({ account 
     const report = outcome => logEvent(logger, 'attachment_download', { request_id: reference, outcome })
     const authorized = () => mayReadAttachment(chatId)
     if (!authorized()) return failure('This chat is blocked')
-    const source = store.attachmentSource(chatId, messageId)
+    const source = store.messageSource(chatId, messageId)
     let file
     try {
       if (source) file = await account.attachments.get(source, authorized,
@@ -367,13 +367,24 @@ export function createServer(account, logger, { authenticate = () => ({ account 
   })
 
   if (canSend) registerTool('react_to_message', {
-    description: 'Add or remove an emoji reaction to a message in a chat with Read and send permission. Obtain explicit approval of the exact emoji and target message before calling.',
-    inputSchema: { chatId: chatIdSchema, messageId: z.string().min(1).max(256), emoji: z.string().min(1).max(16) },
+    description: 'React to a synced message, including voice notes. Use its chatId and id as messageId. An empty emoji removes your reaction. Obtain explicit approval of the target and emoji or removal.',
+    inputSchema: { chatId: chatIdSchema, messageId: z.string().min(1).max(512), emoji: z.string().max(16) },
     annotations: send,
   }, async ({ chatId, messageId, emoji }) => {
-    if (permission(account, chatId) !== 'read_send') return failure('This chat is not set to Read and send')
-    try { return success(await account.adapter.reactToMessage(store.canonical(chatId), messageId, emoji)) }
-    catch (error) { throw error }
+    const target = store.canonical(chatId)
+    function authorized() {
+      try {
+        const grant = authenticate()
+        return grant.account === account && grant.canSend !== false && store.canonical(chatId) === target &&
+          permission(account, target) === 'read_send'
+      } catch { return false }
+    }
+    if (!authorized()) return failure('This chat is not set to Read and send')
+    const source = store.messageSource(target, messageId)
+    const addresses = store.messageAddresses(target)
+    const result = await account.adapter.reactToMessage(
+      source ?? { chatId: target, id: messageId }, emoji, addresses, authorized, reference)
+    return success(result)
   })
 
   if (canSend) registerTool('create_event', {

@@ -648,3 +648,30 @@ test('attachment links work across authenticated HTTP requests and restarts', as
   await app.policy(account, chatId, null);
   assert.equal((await app.mcp(account, 'resources/read', { uri })).envelope.error.code, -32002);
 });
+
+test('reaction tool resolves the stored voice key after restart and enforces chat policy', async t => {
+  const app = await fixture(t)
+  const account = await app.account('Voice')
+  const webId = 'false_' + ALICE_LID + '_note'
+  const { events } = app.adapter(account)
+  events.onMessages([{ chatId: ALICE_LID, id: 'note', webId, timestamp: 100, mediaType: 'audio', fromMe: false }])
+  events.onAliases([{ lid: ALICE_LID, pn: ALICE }])
+  await app.restart()
+  const calls = []
+  app.adapter(account).reactToMessage = async (source, emoji, addresses, authorized) => {
+    calls.push({ source, emoji, addresses, permitted: authorized() })
+    return { id: source.id }
+  }
+  const react = emoji => app.tool(account, 'react_to_message', { chatId: ALICE, messageId: 'note', emoji })
+  assertToolDenied(await react('👍'))
+  await app.policy(account, ALICE, 'read')
+  assertToolDenied(await react('👍'))
+  await app.policy(account, ALICE, 'read_send')
+  assert.deepEqual(toolData(await react('❤️')), { id: 'note' })
+  assert.deepEqual(toolData(await react('')), { id: 'note' })
+  assert.deepEqual(calls.map(c => c.emoji), ['❤️', ''])
+  assert.equal(calls[0].source.webId, webId)
+  assert.equal(calls[0].source.chatId, ALICE_LID)
+  assert.equal(calls[0].permitted, true)
+  assert.deepEqual(calls[0].addresses, [ALICE, ALICE_LID])
+})
