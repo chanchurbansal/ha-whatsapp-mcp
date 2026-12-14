@@ -27,12 +27,27 @@ export function requestId() {
   return randomUUID()
 }
 
+export function routeName(path) {
+  if (path.startsWith('/oauth/whatsapp/')) return 'oauth'
+  if (path.startsWith('/api/webhook/')) return 'webhook'
+  if (path.startsWith('/mcp/whatsapp/')) return 'mcp'
+  if (path.startsWith('/api/accounts')) return 'admin'
+  return 'other'
+}
+
+export function logEvent(logger, event, fields, level = 'info') {
+  logger[level]?.(JSON.stringify({ timestamp: new Date().toISOString(), event, ...fields }))
+}
+
 function redact(value) {
   return String(value ?? '')
+    .replace(/https?:\/\/[^\s)"']+/gi, '[url]')
+    .replace(/[\d:-]+@(?:c\.us|g\.us|lid|s\.whatsapp\.net)/gi, '[chat]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
     .replace(/(["']?(?:access_token|refresh_token|id_token|token|code|state|verifier|authorization|password|secret)["']?\s*:\s*["']?)[^\s,"'}]+/gi, '$1[redacted]')
     .replace(/((?:access|refresh|id)_token|token|code|state|verifier|authorization|password|secret)(\s*[=:]\s*)[^\s&,;"']+/gi, '$1$2[redacted]')
     .replace(/\b[A-Za-z0-9_-]{43}\b/g, '[redacted]')
+    .replace(/\+?\d{8,}/g, '[number]')
     .slice(0, 5000)
 }
 
@@ -67,12 +82,12 @@ export function publicErrorMessage(error, fallback = 'The operation failed. Try 
 export function logFailure(logger, operation, error, context = {}, level = 'error') {
   const facts = classifyError(error)
   const record = {
-    event: 'operation_failed',
+    event: 'operation_failed', timestamp: new Date().toISOString(),
     operation,
     ...(context.requestId ? { request_id: context.requestId } : {}),
     ...(context.account ? { account: context.account } : {}),
     ...(context.method ? { method: context.method } : {}),
-    ...(context.path ? { path: context.path } : {}),
+    ...(context.path ? { route: routeName(context.path) } : {}),
     ...(context.phase ? { phase: context.phase } : {}),
     ...(error?.operation ? { dependency_operation: error.operation } : {}),
     ...facts,

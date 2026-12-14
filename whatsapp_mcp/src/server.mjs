@@ -1,3 +1,4 @@
+import pkg from '../package.json' with { type: 'json' }
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +9,7 @@ import { onError } from './http.mjs'
 import { mcpHandler } from './mcp.mjs'
 import { createOAuth } from './oauth.mjs'
 import { createWhatsAppAdapter } from './whatsapp.mjs'
-import { logFailure, requestId } from './diagnostics.mjs'
+import { logFailure, requestId, logEvent, routeName } from './diagnostics.mjs'
 
 function createListener(handler, logger, pending) {
   return createServer({
@@ -19,6 +20,15 @@ function createListener(handler, logger, pending) {
   }, (req, res) => {
     req.requestId = requestId()
     res.setHeader('X-Request-ID', req.requestId)
+    const started = performance.now()
+    res.once('close', () => {
+      const elapsed = Math.round(performance.now() - started)
+      if (res.writableFinished && res.statusCode < 400 && elapsed < 5000) return
+      logEvent(logger, 'http_request', {
+        request_id: req.requestId, route: routeName(req.url ?? ''), method: req.method,
+        status: res.statusCode, elapsed_ms: elapsed, aborted: !res.writableFinished,
+      }, 'warn')
+    })
     const request = handler(req, res)
       .catch(error => onError(res, error, logger, {
         requestId: req.requestId,
@@ -103,6 +113,11 @@ export async function startServers({
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  // Monitor without suppressing Node's normal fatal exit and stack trace.
+  process.on('uncaughtExceptionMonitor', (error, origin) => {
+    logFailure(console, 'process.fatal', error, { phase: origin })
+  })
+  logEvent(console, 'process_start', { version: pkg.version, node: process.version, pid: process.pid })
   const app = await startServers({
     dataDir: process.env.DATA_DIR ?? './data',
     adminHost: process.env.ADMIN_HOST,

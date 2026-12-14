@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.4
+
+- Look up individual contacts directly and fall back to their chat. Report unavailable About data separately with a diagnostic reference.
+- Recover from a closed browser or crashed page and ignore stale snapshot failures after a disconnect.
+- Add a read-only per-profile connection status tool, timestamped connection phases, sampled network errors, slow and failed request logging, and fatal process diagnostics.
+- Reduce routine bridge log noise and redact URLs, chat IDs and long numbers from error text.
+
 ## 1.1.3
 
 - Retry only the affected profile if startup stalls for two minutes or WhatsApp authenticates without becoming ready. Keep its linked session and allow time to scan a pairing QR.

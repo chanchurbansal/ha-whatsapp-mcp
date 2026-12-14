@@ -321,3 +321,61 @@ test('unresponsive browser cleanup cannot block the next attempt', async t => {
   const next = await retry.promise;
   assert.notEqual(next, old);
 });
+
+test('a saved contact can be looked up without a direct chat', async t => {
+  const { adapter, clients } = await createFixture(t);
+  const client = clients[0];
+  client.emit('ready');
+  client.getContactById = async id => {
+    assert.equal(id, '123@c.us');
+    return { getAbout: async () => 'available' };
+  };
+  assert.deepEqual(await adapter.chatDetails('123@s.whatsapp.net'), { about: 'available' });
+});
+
+test('chat fallback distinguishes unavailable About from a missing contact', async t => {
+  const { adapter, clients } = await createFixture(t);
+  const client = clients[0];
+  client.emit('ready');
+  client.getContactById = async () => { throw new Error('lookup unavailable'); };
+  client.getChatById = async () => ({
+    getContact: async () => ({ getAbout: async () => { throw new Error('About unavailable'); } }),
+  });
+  assert.deepEqual(await adapter.chatDetails('123@lid'), { about: null, aboutUnavailable: true });
+  client.getChatById = async () => null;
+  await assert.rejects(adapter.chatDetails('123@lid'), /Live contact unavailable/);
+});
+
+test('connection events bound history, rate-limit network failures and exclude private data', async t => {
+  const { adapter, clients } = await createFixture(t);
+  const client = clients[0];
+  client.emit('qr', 'private-pairing-value');
+  const failed = {
+    failure: () => ({ errorText: 'net::ERR_NAME_NOT_RESOLVED' }),
+    url: () => 'https://web.whatsapp.com/private-path?token=private-token',
+  };
+  for (let i = 0; i < 10; i++) client.pupPage.emit('requestfailed', failed);
+  client.emit('change_state', 'private-state');
+  client.emit('disconnected', 'private-reason');
+  const events = adapter.connectionEvents();
+  assert.equal(events.filter(e => e.phase === 'network_failure').length, 1);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  assert.equal(events.at(-1).phase, 'disconnected');
+  const other = await createFixture(t);
+  for (let i = 0; i < 40; i++) other.clients[0].emit('change_state', 'OPENING');
+  assert.equal(other.adapter.connectionEvents().length, 32);
+  assert.equal(other.adapter.connectionEvents().some(e => e.phase === 'network_failure'), false);
+});
+
+test('a late snapshot failure cannot overwrite a disconnected state', async t => {
+  const { clients, statuses } = await createFixture(t);
+  const snapshot = Promise.withResolvers();
+  const client = clients[0];
+  client.getChats = () => snapshot.promise;
+  client.emit('ready');
+  await new Promise(resolve => setImmediate(resolve));
+  client.pupPage.emit('error', new Error('page crashed'));
+  snapshot.reject(new Error('target closed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(statuses.at(-1).state, 'disconnected');
+});

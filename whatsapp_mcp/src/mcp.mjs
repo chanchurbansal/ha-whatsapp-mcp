@@ -1,3 +1,4 @@
+import pkg from '../package.json' with { type: 'json' }
 import { webhookPrefix } from './oauth.mjs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -5,7 +6,7 @@ import { z } from 'zod'
 import { describeChat, RequestError } from './accounts.mjs'
 import { json, readJson } from './http.mjs'
 import { isChatId, isParticipantId, phoneNumber } from './store.mjs'
-import { classifyError, logFailure, publicErrorMessage, requestId } from './diagnostics.mjs'
+import { classifyError, logEvent, logFailure, publicErrorMessage, requestId } from './diagnostics.mjs'
 
 const mediaLimit = 16 * 1024 * 1024
 const encodedLimit = Math.ceil(mediaLimit / 3) * 4
@@ -47,11 +48,17 @@ function failure(text) {
   return { isError: true, content: [{ type: 'text', text }] }
 }
 
-function registerSafeTool(server, account, logger, name, options, handler) {
+function registerSafeTool(server, account, logger, name, options, handler, id) {
   server.registerTool(name, options, async input => {
-    const id = requestId()
+    const started = performance.now()
     try {
-      return await handler(input)
+      const result = await handler(input)
+      const elapsed = Math.round(performance.now() - started)
+      if (result.isError || elapsed >= 5000) logEvent(logger, 'mcp_tool', {
+        request_id: id, account: account.slug, tool: name, elapsed_ms: elapsed,
+        outcome: result.isError ? 'failed' : 'slow', state: account.status.state,
+      }, 'warn')
+      return result
     } catch (error) {
       if (error instanceof RequestError && error.status < 500) return failure(error.message)
       logFailure(logger, `mcp.${name}`, error, { account: account.slug, requestId: id })
@@ -94,13 +101,19 @@ function parseUtcTimestamp(value) {
   return timestamp
 }
 
-function createServer(account, logger, { canSend = true, canCreateGroup = true } = {}) {
-  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: '1.1.3' })
+function createServer(account, logger, { canSend = true, canCreateGroup = true, reference = requestId() } = {}) {
+  const server = new McpServer({ name: 'ha-whatsapp-mcp', version: pkg.version })
   const { store } = account
-  const registerTool = (name, options, handler) => registerSafeTool(server, account, logger, name, options, handler)
+  const registerTool = (name, options, handler) => registerSafeTool(server, account, logger, name, options, handler, reference)
   const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
   const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
   const send = { ...write, destructiveHint: true }
+
+  registerTool('get_connection_status', {
+    description: 'Check this profile’s last reported WhatsApp connection state and recent connection events. Cached chats remain available offline.',
+    inputSchema: {}, annotations: readOnly,
+  }, () => success({ version: pkg.version, state: account.status.state, pairingRequired: Boolean(account.status.qr),
+    recentEvents: account.adapter.connectionEvents?.() ?? [] }))
 
   registerTool('list_chats', {
     description: 'List permitted synced WhatsApp chats, most recent first. Search by name, emoji, phone number, or chat ID.',
@@ -149,7 +162,7 @@ function createServer(account, logger, { canSend = true, canCreateGroup = true }
     annotations: readOnly,
   }, async ({ chatId }) => {
     if (!allowed(account, chatId)) return failure('This chat is blocked')
-    const details = await describeChat(account, chatId, id => allowed(account, id), logger)
+    const details = await describeChat(account, chatId, id => allowed(account, id), logger, reference)
     if (!allowed(account, chatId)) return failure('This chat is blocked')
     return success(details)
   })
@@ -226,7 +239,7 @@ function createServer(account, logger, { canSend = true, canCreateGroup = true }
       return success({ id })
     } catch (error) {
       if (error instanceof RequestError) return failure(error.message)
-      const id = requestId()
+      const id = reference
       logFailure(logger, 'whatsapp.send_message', error, { account: account.slug, requestId: id })
       return failure(`Could not confirm the send. Check WhatsApp before retrying to avoid a duplicate. Reference ${id}.`)
     }
@@ -240,7 +253,7 @@ function createServer(account, logger, { canSend = true, canCreateGroup = true }
     if (permission(account, chatId) !== 'read_send') return failure('This chat is not set to Read and send')
     if (new Set(options.map(option => option.toLocaleLowerCase())).size !== options.length) return failure('Poll options must be unique')
     try { return success(await account.adapter.sendPoll(store.canonical(chatId), { question, options, allowMultipleAnswers })) }
-    catch (error) { const id = requestId(); logFailure(logger, 'whatsapp.send_poll', error, { account: account.slug, requestId: id }); return failure(`Could not confirm poll creation. Check WhatsApp before retrying. Reference ${id}.`) }
+    catch (error) { const id = reference; logFailure(logger, 'whatsapp.send_poll', error, { account: account.slug, requestId: id }); return failure(`Could not confirm poll creation. Check WhatsApp before retrying. Reference ${id}.`) }
   })
 
   registerTool('get_poll_results', {
@@ -334,7 +347,7 @@ function createServer(account, logger, { canSend = true, canCreateGroup = true }
       store.saveChats([{ id, name: subject }])
       return success({ id, participants })
     } catch (error) {
-      const id = requestId()
+      const id = reference
       logFailure(logger, 'whatsapp.create_group', error, { account: account.slug, requestId: id })
       return failure(`Could not confirm group creation. Check WhatsApp before retrying. Reference ${id}.`)
     }
@@ -382,7 +395,7 @@ export function mcpHandler(accounts, logger, oauth) {
     const parsedBody = await readJson(req, encodedLimit + 64 * 1024)
     // Reading a video may take time. Reject credentials rotated while the request was uploading.
     auth = authenticate()
-    const server = createServer(auth.account, logger, auth)
+    const server = createServer(auth.account, logger, { ...auth, reference: req.requestId })
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true })
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')

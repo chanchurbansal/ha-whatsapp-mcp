@@ -47,7 +47,13 @@ curl -i --max-time 15 "$mcp_url"
 - **200 with an empty body** can mean Home Assistant received an unregistered webhook. Check the app logs for a successful bridge config entry and account webhook registration, then confirm Home Assistant was restarted after the bridge was first installed or updated.
 - **404 or 502** warrants checking the app version and OAuth setting, then checking the bridge's routes and whether it can reach the running app on port 8098. A login page, proxy redirect, or timeout warrants checking the public HTTPS route for the webhook, discovery, and OAuth paths.
 
-For an admin or MCP operation failure, keep the displayed request reference and search the WhatsApp MCP app logs for that ID. Structured log entries include the operation, account, retry classification, and dependency error details, while excluding message bodies and credentials.
+### Troubleshooting
+
+- Run `get_connection_status` for the affected profile. The last 32 connection events are held in memory until the app restarts. The status reflects WhatsApp Web events. A cached chat list alone cannot establish connectivity.
+- Search **Settings → Apps → WhatsApp MCP → Log** for the request reference or `request_id`. Look for `whatsapp.connection` events with the same account and generation. Elapsed times start when that connection attempt begins. Network errors for web.whatsapp.com are sampled once per minute per browser. Compare their timestamps with Home Assistant DNS and host logs.
+- If a contact has `aboutUnavailable`, the contact lookup succeeded but About failed. Use the reference to find `whatsapp.contact_about`. A missing or private About can also return null without an error.
+- For a 502, check Supervisor for a stopped app and look for `process.fatal` or a new `process_start`. If you want Home Assistant to restart a crashed app automatically, enable **Watchdog** in the app's Info tab. A profile that needs pairing still requires a QR scan.
+- `bridge_ready` appears at setup or recovery. Routine checks continue every 30 seconds without repeating healthy messages. When sharing logs, remove account labels and review third-party error text for personal data.
 
 OAuth grants read access to permitted chats. A client that requests the optional `whatsapp:send` scope also receives `send_message`; that tool is available only for chats set to **Read and send**. If an existing ChatGPT connection lacks the send tool, reconnect it so it can request the additional scope. Before every send, the assistant must ask for explicit approval of the exact recipient and message contents. The tool is marked as a destructive action so compatible MCP clients can request confirmation. OAuth does not expose group creation. Use **Disable OAuth** to revoke the account’s connector tokens. The separate local bearer-token endpoint supports sending and group creation when enabled in the account settings.
 
@@ -57,6 +63,7 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 
 | Tool | What it does |
 | --- | --- |
+| `get_connection_status` | Read this profile’s last reported state, pairing requirement and up to 32 recent connection events. |
 | `list_chats` | Browse permitted synced chats in recent-activity order. Search by name, emoji, phone number, or chat ID. |
 | `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |

@@ -168,8 +168,9 @@ export async function describeChat(account, chatId, visible = () => true, logger
     phoneNumber: phoneNumber(id) }
   if (account.status.state !== 'connected') return { ...base, detailsAvailable: false }
   try {
-    const details = await account.adapter.chatDetails(id)
-    if (!isGroup) return { ...base, detailsAvailable: true, about: details.about }
+    const details = await account.adapter.chatDetails(id, requestId)
+    if (!isGroup) return { ...base, detailsAvailable: true, about: details.about,
+      ...(details.aboutUnavailable ? { aboutUnavailable: true, request_id: requestId } : {}) }
     const members = [...new Set(details.members.map(store.canonical))]
       .filter(visible)
       .map(memberId => ({ id: memberId, name: store.knownName(memberId), phoneNumber: phoneNumber(memberId) }))
@@ -177,7 +178,7 @@ export async function describeChat(account, chatId, visible = () => true, logger
       description: details.description, members }
   } catch (error) {
     logFailure(logger, 'whatsapp.chat_details', error, { account: account.slug, requestId }, 'warn')
-    return { ...base, detailsAvailable: false,
+    return { ...base, detailsAvailable: false, request_id: requestId,
       error: publicErrorMessage(error, 'Live WhatsApp details are unavailable. Try again.') }
   }
 }

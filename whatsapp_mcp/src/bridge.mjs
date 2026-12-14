@@ -23,7 +23,6 @@ async function installComponent(logger) {
   if (!source) throw new Error('Bundled bridge integration manifest is missing')
   const installed = await readManifest(componentDestination)
   if (installed?.version === source.version) {
-    logger.info(`Bridge integration ${source.version} is already installed`)
     return false
   }
 
@@ -96,8 +95,6 @@ async function ensureConfigEntry(token, logger, reloadExisting) {
     if (reloadExisting) {
       await coreRequest(token, `/config/config_entries/entry/${existing.entry_id}/reload`, 'POST')
       logger.info('Reloaded WhatsApp MCP Bridge config entry after account list update')
-    } else {
-      logger.info('WhatsApp MCP Bridge config entry is present')
     }
     return true
   }
@@ -148,7 +145,7 @@ export async function syncBridgeIntegration(accounts, logger) {
       return
     }
 
-    await ensureConfigEntry(token, logger, accountsChanged)
+    return await ensureConfigEntry(token, logger, accountsChanged)
   } catch (error) {
     logFailure(logger, 'bridge.integration_setup', error, {}, 'warn')
     throw error
@@ -162,12 +159,18 @@ export async function startBridgeSetup(accounts, logger) {
   }
 
   let failures = 0
+  let healthy = false
   async function checkAgain() {
     let delay = 30_000
     try {
-      await syncBridgeIntegration(accounts(), logger)
+      const ready = await syncBridgeIntegration(accounts(), logger)
+      if (ready && !healthy) logger.info(JSON.stringify({
+        event: 'bridge_ready', timestamp: new Date().toISOString(), previous_failures: failures,
+      }))
+      healthy = Boolean(ready)
       failures = 0
     } catch (error) {
+      healthy = false
       const facts = classifyError(error)
       if (!facts.retryable) {
         logFailure(logger, 'bridge.setup_retry_stopped', error, {}, 'error')

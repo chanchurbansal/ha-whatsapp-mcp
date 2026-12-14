@@ -1,3 +1,4 @@
+import pkg from '../package.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -600,4 +601,32 @@ test('the webhook delegates login to Home Assistant and exposes only WhatsApp-sc
   assert.equal((await refresh(resource)).status, 400);
   await app.admin('/api/accounts/native/oauth', 'POST', { action: 'disable' });
   assert.equal((await request(newAccess)).status, 404);
+});
+
+test('connection status reports pairing without exposing QR or other profiles', async t => {
+  const app = await fixture(t);
+  const first = await app.account('First');
+  const second = await app.account('Second');
+  app.adapter(first).events.onStatus({ state: 'pairing', qr: 'private-code' });
+  assert.deepEqual(toolData(await app.tool(first, 'get_connection_status')), {
+    version: pkg.version, state: 'pairing', pairingRequired: true, recentEvents: [],
+  });
+  assert.equal(toolData(await app.tool(second, 'get_connection_status')).state, 'connected');
+});
+
+test('partial About failures and failed lookups return a diagnostic reference', async t => {
+  const app = await fixture(t);
+  const account = await app.account('Partial');
+  const adapter = app.adapter(account);
+  addHistory(adapter);
+  await app.policy(account, ALICE, 'read');
+  adapter.chatDetails = async () => ({ about: null, aboutUnavailable: true });
+  const partial = toolData(await app.tool(account, 'get_chat_details', { chatId: ALICE }));
+  assert.equal(partial.aboutUnavailable, true);
+  assert.match(partial.request_id, /^[a-f0-9-]{36}$/);
+  adapter.chatDetails = async () => { throw new Error('lookup failed'); };
+  const failed = toolData(await app.tool(account, 'get_chat_details', { chatId: ALICE }));
+  assert.equal(failed.detailsAvailable, false);
+  assert.match(failed.request_id, /^[a-f0-9-]{36}$/);
+  assert.notEqual(failed.request_id, partial.request_id);
 });
