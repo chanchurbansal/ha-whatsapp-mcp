@@ -115,6 +115,9 @@ export function openAccountStore(accountDir) {
       COMMIT;
     `)
   }
+  if (!messageColumns.some(column => column.name === 'webId')) {
+    db.exec('ALTER TABLE messages ADD COLUMN webId TEXT')
+  }
   db.exec(`
     CREATE INDEX IF NOT EXISTS messages_by_chat_time ON messages (chatId, timestamp DESC, id);
     CREATE INDEX IF NOT EXISTS messages_by_ingestion ON messages (ingestion_seq);
@@ -162,12 +165,13 @@ export function openAccountStore(accountDir) {
       savedName = CASE WHEN ? THEN excluded.savedName ELSE contacts.savedName END
   `)
   const putMessage = db.prepare(`
-    INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (chatId, id, senderId, text, timestamp, fromMe, mediaType, firstSeenAt, webId)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (chatId, id) DO UPDATE SET
       senderId = coalesce(excluded.senderId, messages.senderId),
       text = coalesce(excluded.text, messages.text),
-      mediaType = coalesce(excluded.mediaType, messages.mediaType)
+      mediaType = coalesce(excluded.mediaType, messages.mediaType),
+      webId = coalesce(excluded.webId, messages.webId)
   `)
   const putAlias = db.prepare(`
     INSERT INTO aliases (lid, pn) VALUES (?, ?)
@@ -232,7 +236,7 @@ export function openAccountStore(accountDir) {
         if (!isChatId(message.chatId) || typeof message.id !== 'string' || !Number.isSafeInteger(message.timestamp)) return
         putChat.run(message.chatId, null, message.timestamp, null)
         putMessage.run(message.chatId, message.id, message.senderId ?? null, message.text ?? null,
-          message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null, firstSeenAt)
+          message.timestamp, Number(Boolean(message.fromMe)), message.mediaType ?? null, firstSeenAt, message.webId ?? null)
       })
     },
     saveAliases: items => applyBatch(db, items, ({ lid, pn }) => {
@@ -283,6 +287,14 @@ export function openAccountStore(accountDir) {
     listPolicyCandidates: (page, { recentOnly = false, permission = 'all' } = {}) =>
       directory.search(recentOnly ? 'recent' : 'admin', page, permission),
     knownName: id => directory.knownName(canonical(id)),
+    attachmentSource(chatId, messageId) {
+      const key = canonical(chatId)
+      return db.prepare(`
+        SELECT chatId, id, webId, fromMe, senderId FROM messages
+        WHERE id = ? AND (chatId = ? OR chatId IN (SELECT lid FROM aliases WHERE pn = ?))
+        ORDER BY timestamp DESC, chatId LIMIT 1
+      `).get(messageId, key, key)
+    },
     readMessages(id, { query, limit, offset }) {
       const key = canonical(id)
       const rows = db.prepare(`

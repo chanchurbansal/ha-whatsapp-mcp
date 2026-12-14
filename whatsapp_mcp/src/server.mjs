@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import pkg from '../package.json' with { type: 'json' }
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
@@ -68,11 +69,12 @@ export async function startServers({
   adapterFactory = createWhatsAppAdapter,
   logger = console,
   nativeFetch,
+  cacheOptions,
 }) {
   if (!ingressOnly && !['127.0.0.1', '::1'].includes(adminHost)) {
     throw new Error('The standalone admin listener must use a loopback address')
   }
-  const accounts = openAccounts(dataDir, adapterFactory, logger)
+  const accounts = openAccounts(dataDir, adapterFactory, logger, cacheOptions)
   const oauth = createOAuth(dataDir, nativeFetch, logger)
   const pending = new Set()
   const adminServer = createListener(adminHandler(accounts, ingressOnly, oauth, async () => {
@@ -118,8 +120,20 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     logFailure(console, 'process.fatal', error, { phase: origin })
   })
   logEvent(console, 'process_start', { version: pkg.version, node: process.version, pid: process.pid })
+  const dataDir = process.env.DATA_DIR ?? './data'
+  let options = {}
+  try {
+    options = JSON.parse(readFileSync(resolve(dataDir, 'options.json'), 'utf8'))
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  const cacheMiB = Number(process.env.ATTACHMENT_CACHE_MIB ?? options.attachment_cache_mib ?? 512)
+  if (!Number.isSafeInteger(cacheMiB) || cacheMiB < 0 || cacheMiB > 1048576) {
+    throw new Error('Invalid attachment cache size in MiB')
+  }
   const app = await startServers({
-    dataDir: process.env.DATA_DIR ?? './data',
+    dataDir,
+    cacheOptions: { maxBytes: cacheMiB * 1024 ** 2 },
     adminHost: process.env.ADMIN_HOST,
     adminPort: Number(process.env.ADMIN_PORT ?? 8099),
     mcpHost: process.env.MCP_HOST,

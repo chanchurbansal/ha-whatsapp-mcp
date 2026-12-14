@@ -1,5 +1,5 @@
 name: WhatsApp MCP
-version: "1.1.5"
+version: "1.2.0"
 slug: whatsapp_mcp
 description: Connect linked WhatsApp accounts to MCP clients
 url: https://github.com/chanchurbansal/ha-whatsapp-mcp
@@ -25,3 +25,7 @@ ports:
   8098/tcp: null
 ports_description:
   8098/tcp: MCP API for clients outside the Home Assistant app network
+options:
+  attachment_cache_mib: 512
+schema:
+  attachment_cache_mib: int(0,1048576)

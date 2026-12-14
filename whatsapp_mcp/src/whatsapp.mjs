@@ -93,6 +93,7 @@ function toMessage(message, selfId) {
     timestamp,
     fromMe: Boolean(message.fromMe),
     text: typeof message.body === 'string' ? message.body : '',
+    ...(message.hasMedia && message.id._serialized ? { webId: message.id._serialized } : {}),
     ...(type ? { mediaType: ({ ptt: 'audio', poll_creation: 'poll', scheduled_event_creation: 'event' })[type] ?? type } : {}),
   };
 }
@@ -680,6 +681,28 @@ export function createWhatsAppAdapter({
         }
       })().finally(() => { forcedSnapshot = undefined })
       return forcedSnapshot
+    },
+    async downloadAttachment({ chatId, id, webId: serializedId, fromMe, senderId }) {
+      const active = connectedClient()
+      // Older rows predate storage of the full WhatsApp key, including group participant.
+      const base = `${Boolean(fromMe)}_${webId(chatId)}_${id}`
+      const keys = serializedId ? [serializedId] : [base]
+      if (!serializedId && chatId.endsWith('@g.us') && isPerson(senderId ?? '')) {
+        keys.unshift(`${base}_${webId(senderId)}`)
+      }
+      for (const key of keys) {
+        const message = await active.getMessageById(key)
+        if (active !== connectedClient()) throw new Error('Session changed')
+        if (!message) continue
+        if (messageChatId(message) !== chatId || message.id?.id !== id ||
+            Boolean(message.fromMe) !== Boolean(fromMe) || !message.hasMedia ||
+            message.isEphemeral || message.isViewOnce || message._data?.isViewOnce ||
+            message._data?.isEphemeral) return null
+        const media = await message.downloadMedia()
+        if (active !== connectedClient()) throw new Error('Session changed')
+        return media
+      }
+      return null
     },
     async sendMessage(chatId, { text, media, replyToMessageId, mentions = [] }) {
       const active = connectedClient();

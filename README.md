@@ -70,6 +70,7 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
+| `download_attachment` | Download one attachment on explicit request. Pass the synced message's `chatId` and its `id` as `messageId`. Requires read permission. |
 | `search_messages` | Search message text across the permitted local cache; it does not fetch additional WhatsApp history. |
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
 | `send_message` | Send text or supported media, optionally as a reply or with permitted contact mentions. Include WhatsApp `@number` markers in the text for IDs passed in `mentions`. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit approval of the exact chat, content, quoted message, media, and mentions before each call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
@@ -79,6 +80,16 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | `list_calls` | Read locally tracked call records from permitted chats. Incoming-call tracking begins with this release and does not backfill older calls. WhatsApp Web does not provide complete call outcomes or duration through the event. |
 | `list_community_groups` | List permitted synced groups linked to a permitted community when WhatsApp Web provides that relationship. Use **Refresh chats and contacts** to sync relationships. Community support in the underlying library is incomplete. |
 | `create_group` | Create a group from permitted contact IDs and report whether each participant's membership could be confirmed. Set the new group to Read only or Read and send before reading it or sending messages. |
+
+### On-demand downloads
+
+For example, call `download_attachment` with `{"chatId":"100@g.us","messageId":"sample-file"}`. The first MCP content block contains JSON with `filename`, `mimeType` and `size` in bytes. The second is an embedded resource with a base64 `blob` and an opaque URN. No download route or public URL is created. Treat file names and content as untrusted. Clients must support embedded resources and accommodate the full encoded response in memory.
+
+The app invokes WhatsApp Web's `downloadMedia()` only for this tool. It accepts PDFs, Office files, images, videos, audio, voice notes, stickers and other downloadable media. View-once and ephemeral messages are excluded. Older messages may lack a complete WhatsApp key. A cache miss needs a connected session and media still available to WhatsApp Web. A permitted cached file can remain available offline even after the remote copy disappears.
+
+Each account has private `attachments/` files and separate `attachments.sqlite` metadata under its data directory. The Home Assistant option `attachment_cache_mib` (standalone environment variable `ATTACHMENT_CACHE_MIB`) defaults to 512 MiB **per account**. Zero disables storage. Larger files bypass the cache. The oldest access is evicted first to make room. Files expire after 30 days without access, with checks on read and cleanup on startup and hourly. Blocking a chat immediately denies access. Deleting an account removes its cache. Protect local storage and backups as these files are decrypted. Look for `attachment_download`, `attachment_eviction` and `attachment_cache` events for diagnostics.
+
+### Sending media
 
 Supported send types include JPEG, PNG, WebP, MP4, 3GPP, common audio formats, OGG/WebM voice notes, PDF, plain text, CSV, Office documents, ZIP, and WebP stickers. The read tool returns text, captions, and basic media metadata from synced messages. Availability depends on the WhatsApp Web session and current library support.
 

@@ -1,4 +1,6 @@
+import { openAttachments } from './attachments.mjs'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { acceptsToken, issueToken, openAccountStore, openCatalog, phoneNumber } from './store.mjs'
 import { classifyError, logFailure, publicErrorMessage } from './diagnostics.mjs'
@@ -11,7 +13,7 @@ export class RequestError extends Error {
   }
 }
 
-export function openAccounts(dataDir, adapterFactory, logger) {
+export function openAccounts(dataDir, adapterFactory, logger, cacheOptions) {
   const catalog = openCatalog(dataDir)
   const accounts = new Map()
 
@@ -27,6 +29,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       allowCreateGroup: Boolean(row.allowCreateGroup),
       dir,
       store,
+      attachments: openAttachments(dir, logger, cacheOptions),
       status: { state: 'connecting' },
     }
     accounts.set(account.slug, account)
@@ -83,6 +86,8 @@ export function openAccounts(dataDir, adapterFactory, logger) {
       }
       const slug = name.toLowerCase()
       if (accounts.has(slug)) throw new RequestError(409, 'An account already uses this endpoint')
+      // A failed deletion must never let a new profile inherit another account's files.
+      if (existsSync(join(dataDir, slug))) throw new RequestError(409, 'Local files already exist for this endpoint')
       const { token, digest } = issueToken()
       const row = { slug, name, digest, allowCreateGroup: false }
       catalog.add(row)
@@ -123,6 +128,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
         await account.adapter.stop()
         await account.connecting
         phase = 'close account database'
+        await account.attachments.close()
         account.store.close()
         phase = 'remove account catalog entry'
         catalog.remove(account.slug)
@@ -151,6 +157,7 @@ export function openAccounts(dataDir, adapterFactory, logger) {
           { account: [...accounts.keys()][index] }, 'warn')
       })
       for (const account of accounts.values()) {
+        await account.attachments.close()
         try { account.store.close() } catch (error) {
           logFailure(logger, 'account.database_close', error, { account: account.slug })
         }

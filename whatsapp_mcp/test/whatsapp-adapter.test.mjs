@@ -397,3 +397,28 @@ test('a missing getStatus method disables only About for the current browser', a
   clients[1].getContactById = async () => ({ getAbout: async () => 'available' });
   assert.equal((await adapter.chatDetails('123@lid')).about, 'available');
 });
+
+test('attachments use exact group keys and reject unrelated or protected messages before downloading', async t => {
+  const { adapter, clients, messages } = await createFixture(t)
+  const client = clients[0]
+  client.emit('ready')
+  let calls = 0
+  const key = 'false_100@g.us_file_200@lid'
+  const message = {
+    id: { id: 'file', _serialized: key }, from: '100@g.us', author: '200@lid',
+    fromMe: false, timestamp: 100, type: 'ptt', hasMedia: true,
+    async downloadMedia() { calls++; return { mimetype: 'audio/ogg', data: 'AQI=' } },
+  }
+  client.emit('message_create', message)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(messages[0].webId, key)
+  assert.equal(calls, 0)
+  client.getMessageById = async id => id === key ? message : null
+  assert.equal((await adapter.downloadAttachment(messages[0])).data, 'AQI=')
+  for (const change of [{ from: '300@g.us' }, { id: { id: 'other' } }, { isEphemeral: true },
+    { _data: { isViewOnce: true } }, { hasMedia: false }]) {
+    client.getMessageById = async () => ({ ...message, ...change })
+    assert.equal(await adapter.downloadAttachment(messages[0]), null)
+  }
+  assert.equal(calls, 1)
+})
