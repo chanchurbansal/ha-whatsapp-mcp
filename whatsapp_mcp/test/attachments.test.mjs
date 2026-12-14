@@ -21,14 +21,14 @@ async function directory(t) {
   return dir
 }
 
-async function fixture(t) {
+async function fixture(t, options) {
   const dir = await directory(t)
   const logs = []
   const log = line => logs.push(line)
   const logger = { info: log, warn: log, error: log }
   const accounts = openAccounts(dir, events => ({
     async start() { events.onStatus({ state: 'connected' }) }, async stop() {},
-  }), logger)
+  }), logger, options)
   t.after(() => accounts.close())
 
   async function link(name) {
@@ -41,18 +41,18 @@ async function fixture(t) {
     await server.connect(a)
     await client.connect(b)
     t.after(() => client.close())
-    const get = (messageId, id = chatId) => client.callTool({
-      name: 'download_attachment', arguments: { chatId: id, messageId },
+    const get = (messageId, id = chatId, delivery) => client.callTool({
+      name: 'download_attachment', arguments: { chatId: id, messageId, delivery },
     })
     function seed(id) {
       account.store.saveMessages([{ chatId, id, timestamp: 100, mediaType: 'document' }])
     }
-    return { account, get, seed, token }
+    return { account, client, get, seed, token }
   }
   return { accounts, logs, link }
 }
 
-test('MCP returns embedded binary resources only on demand and enforces account and chat access', async t => {
+test('MCP returns native media and embedded files only on demand and enforces account and chat access', async t => {
   const { accounts, link, logs } = await fixture(t)
   const a = await link('profile1')
   const b = await link('profile2')
@@ -70,10 +70,14 @@ test('MCP returns embedded binary resources only on demand and enforces account 
     const { content } = await a.get('item' + i)
     const mimeType = type.split(';')[0]
     assert.deepEqual(JSON.parse(content[0].text), { filename: 'sample.pdf', size: 11, mimeType })
-    assert.equal(content[1].type, 'resource')
-    assert.equal(content[1].resource.blob, sample.data)
-    assert.equal(content[1].resource.mimeType, mimeType)
-    assert.match(content[1].resource.uri, /^urn:uuid:/)
+    const native = /^(image|audio)\//.test(type)
+    assert.equal(content[1].type, native ? type.split('/')[0] : 'resource')
+    assert.equal(native ? content[1].data : content[1].resource.blob, sample.data)
+    assert.equal(native ? content[1].mimeType : content[1].resource.mimeType, mimeType)
+    assert.equal(content[2].type, 'resource_link')
+    assert.match(content[2].uri, /^whatsapp:\/\/attachments\/[a-f0-9-]{36}$/)
+    const { contents } = await a.client.readResource({ uri: content[2].uri })
+    assert.deepEqual(contents, [{ uri: content[2].uri, mimeType, blob: sample.data }])
   }
   a.account.status.state = 'disconnected'
   a.account.store.saveAliases([{ lid: '202@lid', pn: chatId }])
@@ -153,4 +157,53 @@ test('persistent LRU, sliding 30-day expiry, automatic cleanup and interrupted w
   }
   assert.deepEqual(await readdir(root), [])
   assert.equal((await get('aa')).cached, false)
+})
+
+test('resource links are private, account-bound, revocable and never refetch remote media', async t => {
+  let time = 0
+  const { link, accounts, logs } = await fixture(t, { now: () => time })
+  const a = await link('source')
+  const b = await link('other')
+  let calls = 0
+  for (const profile of [a, b]) {
+    profile.seed('sample')
+    profile.account.store.setPolicy(chatId, 'read')
+    profile.account.adapter.downloadAttachment = async () => { calls++; return media('binary', 'image/png') }
+  }
+  const { content } = await a.get('sample', chatId, 'link')
+  assert.deepEqual(content.map(c => c.type), ['text', 'resource_link'])
+  const { uri } = content[1]
+  assert.deepEqual((await a.client.listResources()).resources, [])
+  assert.equal((await a.client.listResourceTemplates()).resourceTemplates[0].uriTemplate, 'whatsapp://attachments/{id}')
+  const embedded = await a.get('sample', chatId, 'embedded')
+  assert.deepEqual(embedded.content.map(c => c.type), ['text', 'resource'])
+  assert.equal(embedded.content[1].resource.uri, uri)
+  assert.equal(embedded.content[1].resource.blob, media('binary').data)
+  assert.notEqual((await b.get('sample')).content[2].uri, uri)
+  await assert.rejects(b.client.readResource({ uri }), { code: -32002 })
+  a.account.store.setPolicy(chatId, null)
+  await assert.rejects(a.client.readResource({ uri }), { code: -32002 })
+  a.account.store.setPolicy(chatId, 'read')
+  time += 29 * day
+  assert.equal((await a.client.readResource({ uri })).contents[0].blob, media('binary').data)
+  time += 30 * day
+  await assert.rejects(a.client.readResource({ uri }), { code: -32002 })
+  assert.equal(calls, 2)
+  const renewed = (await a.get('sample')).content[2].uri
+  assert.notEqual(renewed, uri)
+  await assert.rejects(a.client.readResource({ uri }), { code: -32002 })
+  accounts.rotate(a.account)
+  await assert.rejects(a.client.readResource({ uri: renewed }), { code: -32002 })
+  assert.ok(!logs.join('').includes(uri))
+})
+
+test('link requests fall back to inline data when storage is disabled', async t => {
+  const { link } = await fixture(t, { maxBytes: 0 })
+  const { account, get, seed } = await link('nocache')
+  seed('note')
+  account.store.setPolicy(chatId, 'read')
+  account.adapter.downloadAttachment = async () => media('note', 'audio/ogg; codecs=opus')
+  const { content } = await get('note', chatId, 'link')
+  assert.deepEqual(content.map(c => c.type), ['text', 'audio'])
+  assert.equal(content[1].data, media('note').data)
 })

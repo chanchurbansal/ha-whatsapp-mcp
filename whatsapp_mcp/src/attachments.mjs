@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -28,11 +28,27 @@ export function openAttachments(dir, logger, { maxBytes = 512 * 1024 ** 2, now =
   const root = join(dir, 'attachments')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(dir, 'attachments.sqlite'))
-  db.exec(`CREATE TABLE IF NOT EXISTS files (
+  db.exec(`PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS files (
     key TEXT PRIMARY KEY, filename TEXT, mimeType TEXT, size INTEGER, accessed INTEGER, recency INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS attachment_links (
+    key TEXT PRIMARY KEY REFERENCES files(key) ON DELETE CASCADE,
+    resourceId TEXT UNIQUE NOT NULL, chatId TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS files_lru ON files(accessed, recency)`)
   const lookup = db.prepare('SELECT * FROM files WHERE key = ?')
+  const byResource = db.prepare('SELECT key, chatId FROM attachment_links WHERE resourceId = ?')
+  const byKey = db.prepare('SELECT resourceId FROM attachment_links WHERE key = ?')
+  function link(key, chatId) {
+    if (!lookup.get(key)) return undefined
+    const existing = byKey.get(key)
+    if (existing) return existing.resourceId
+    const resourceId = randomUUID()
+    db.prepare('INSERT INTO attachment_links VALUES (?, ?, ?)').run(key, resourceId, chatId)
+    return resourceId
+  }
+
   let sequence = db.prepare('SELECT max(recency) AS last FROM files').get().last ?? 0
   let closed = false
   let queue = Promise.resolve()
@@ -119,10 +135,23 @@ export function openAttachments(dir, logger, { maxBytes = 512 * 1024 ** 2, now =
   }
 
   return {
+    // Resource reads never contact WhatsApp. Expiry and eviction invalidate the URI.
+    async readResource(resourceId, canRead) {
+      if (closed) return null
+      return enqueue(async () => {
+        const row = byResource.get(resourceId)
+        if (!row || closed || !canRead(row.chatId)) return null
+        const file = await read(row.key, () => canRead(row.chatId))
+        return file && { ...file, chatId: row.chatId }
+      })
+    },
     async get(source, authorized, fetchMedia) {
       if (closed || !authorized()) return null
       const key = createHash('sha256').update(JSON.stringify([source.chatId, source.id])).digest('hex')
-      const cached = await enqueue(() => read(key, authorized)).catch(() => { warn('read'); return null })
+      const cached = await enqueue(async () => {
+        const file = await read(key, authorized)
+        return file && { ...file, resourceId: link(key, source.chatId) }
+      }).catch(() => { warn('read'); return null })
       if (closed || !authorized()) return null
       if (cached) return { ...cached, cached: true }
       if (!pending.has(key)) {
@@ -132,8 +161,11 @@ export function openAttachments(dir, logger, { maxBytes = 512 * 1024 ** 2, now =
       }
       const file = await pending.get(key)
       if (!file || closed || !authorized()) return null
-      await enqueue(() => save(key, file, authorized)).catch(() => warn('write'))
-      return closed || !authorized() ? null : { ...file, cached: false }
+      const resourceId = await enqueue(async () => {
+        await save(key, file, authorized)
+        if (!closed && authorized()) return link(key, source.chatId)
+      }).catch(() => { warn('write') })
+      return closed || !authorized() ? null : { ...file, resourceId, cached: false }
     },
     async close() {
       closed = true

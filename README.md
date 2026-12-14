@@ -83,7 +83,17 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 
 ### On-demand downloads
 
-For example, call `download_attachment` with `{"chatId":"100@g.us","messageId":"sample-file"}`. The first MCP content block contains JSON with `filename`, `mimeType` and `size` in bytes. The second is an embedded resource with a base64 `blob` and an opaque URN. No download route or public URL is created. Treat file names and content as untrusted. Clients must support embedded resources and accommodate the full encoded response in memory.
+For example, call `download_attachment` with `{"chatId":"100@g.us","messageId":"sample-file"}`. The first MCP content block contains JSON with `filename`, `mimeType` and `size` in bytes. Use the optional `delivery` parameter to select the remaining content blocks.
+
+| Delivery | Response |
+| --- | --- |
+| `auto` (default) | Native MCP `image` or `audio` for those MIME types, including voice notes. Other files use an embedded `resource`. Cached files also include a `resource_link`. |
+| `embedded` | An embedded `resource` containing the original base64 `blob` for any format. |
+| `link` | A `resource_link` for cached files. If storage is disabled, full or unavailable and the file cannot be cached, the original bytes are returned inline as in `auto`. |
+
+To retrieve a linked file, pass the returned `whatsapp://attachments/<uuid>` URI to MCP `resources/read` on the same authenticated account. Reads check current chat permissions, refresh the retention period and return a base64 blob. Only the URI template is discoverable. Expired, evicted or deleted resources cannot trigger a remote fetch. Explicitly request a new download if needed. No public URL is created.
+
+Treat filenames and content as untrusted. Home Assistant delivers original bytes without AI processing, transcription or conversion. Client format and response-size support determine whether the client can interpret the file.
 
 The app invokes WhatsApp Web's `downloadMedia()` only for this tool. It accepts PDFs, Office files, images, videos, audio, voice notes, stickers and other downloadable media. View-once and ephemeral messages are excluded. Older messages may lack a complete WhatsApp key. A cache miss needs a connected session and media still available to WhatsApp Web. A permitted cached file can remain available offline even after the remote copy disappears.
 

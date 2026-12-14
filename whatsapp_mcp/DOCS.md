@@ -8,6 +8,6 @@ The app uses whatsapp-web.js with a headless Chromium browser. Synced contacts a
 
 ## Downloading an attachment
 
-Ask your MCP client to download a specific synced message's attachment. The chat needs **Read only** or **Read and send** access. The client must support embedded MCP resources. The first download requires a connected account and media still available to the linked device.
+Ask your MCP client to download a specific synced message's attachment. The chat needs **Read only** or **Read and send** access. Images and audio use native MCP content blocks by default. Documents and videos arrive as embedded resources. Use `delivery: "embedded"` for clients that require embedded files or `delivery: "link"` for an authenticated cache link with inline fallback. Resource reads require current permission on the same account. The app runs no AI models. The first download requires a connected account and media still available to the linked device.
 
 Under **Configuration**, set `attachment_cache_mib` to the maximum binary storage per account in MiB (default 512). Set it to 0 to disable caching. Restart the app to apply changes. Files expire 30 days after last access. Cleanup runs at startup and hourly. Protect app backups because they may contain downloaded files. Update the existing app in place to preserve linked sessions.
