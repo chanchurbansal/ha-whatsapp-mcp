@@ -490,3 +490,43 @@ test('reject wrong targets and revoked permissions, and never repeat an uncertai
   await assert.rejects(run(), /did not confirm the reaction/)
   assert.equal(writes, 1)
 })
+
+test('group image replies use the original participant-qualified key and never downgrade to plain text', async t => {
+  const { adapter, clients, sends } = await createFixture(t);
+  const client = clients[0];
+  client.emit('ready');
+  const chatId = '42@g.us';
+  const source = { chatId, id: 'test-photo', senderId: '101@lid', fromMe: false,
+    webId: 'false_42@g.us_test-photo_101:2@lid' };
+  const lookups = [];
+  client.getMessageById = async key => {
+    lookups.push(key);
+    return key === source.webId ? {
+      id: { id: 'test-photo', _serialized: key },
+      from: chatId, fromMe: false, author: '101:2@lid', type: 'image',
+    } : null;
+  };
+  await adapter.sendMessage(chatId, { text: 'A test reply', replySource: source });
+  assert.deepEqual(lookups, [source.webId]);
+  assert.deepEqual(sends[0], { chatId, content: 'A test reply',
+    options: { quotedMessageId: source.webId, ignoreQuoteErrors: false } });
+  await assert.rejects(adapter.sendMessage(chatId, {
+    text: 'Forbidden reply', replySource: source, authorized: () => false,
+  }), /permission changed/);
+  client.getMessageById = async () => ({
+    id: { id: 'test-photo', _serialized: source.webId },
+    from: '43@g.us', fromMe: false, author: '101@lid',
+  });
+  await assert.rejects(adapter.sendMessage(chatId, { text: 'Wrong group', replySource: source }), /not found/);
+  assert.equal(sends.length, 1);
+});
+
+test('group metadata accepts device-qualified member addresses without duplicate tags', async t => {
+  const { adapter, clients } = await createFixture(t);
+  const client = clients[0];
+  client.emit('ready');
+  client.chatDetails = { '42@g.us': { isGroup: true, participants: [
+    { id: id('101:2@lid') }, { id: id('101@lid') }, { id: id('102@c.us') },
+  ] } };
+  assert.deepEqual((await adapter.chatDetails('42@g.us')).members, ['101@lid', '102@s.whatsapp.net']);
+});

@@ -183,12 +183,12 @@ export function createServer(account, logger, { authenticate = () => ({ account 
   })
 
   registerTool('get_chat_details', {
-    description: 'Look up a permitted contact’s phone number and WhatsApp About, or a group’s name, description, and permitted members. Live profile details depend on WhatsApp availability and privacy settings.',
+    description: 'Look up a permitted contact’s phone number and WhatsApp About, or a permitted group’s name, description, and members. Group membership does not grant access to those members’ direct chats. Live profile details depend on WhatsApp availability and privacy settings.',
     inputSchema: { chatId: chatIdSchema },
     annotations: readOnly,
   }, async ({ chatId }) => {
     if (!allowed(account, chatId)) return failure('This chat is blocked')
-    const details = await describeChat(account, chatId, id => allowed(account, id), logger, reference)
+    const details = await describeChat(account, chatId, logger, reference)
     if (!allowed(account, chatId)) return failure('This chat is blocked')
     return success(details)
   })
@@ -299,7 +299,7 @@ export function createServer(account, logger, { authenticate = () => ({ account 
   }) }))
 
   if (canSend) registerTool('send_message', {
-    description: 'Send Unicode text, supported media, a reply to a message, or a message mentioning permitted contacts. Before every call, obtain the user’s explicit approval of the exact chat, message, quoted message, media, and mentioned people. Never send based on implied or previous approval. This tool is available only when the chat has Read and send permission.',
+    description: 'Send Unicode text, supported media, a reply to a message, or a message mentioning verified group members or permitted direct-chat contacts. For a group, use the member IDs returned by get_chat_details and their @number markers. Before every call, obtain the user’s explicit approval of the exact chat, message, quoted message, media, and mentioned people. Never send based on implied or previous approval. This tool is available only when the chat has Read and send permission.',
     inputSchema: {
       chatId: chatIdSchema,
       text: z.string().max(4096).optional(),
@@ -309,16 +309,46 @@ export function createServer(account, logger, { authenticate = () => ({ account 
     },
     annotations: send,
   }, async ({ chatId, text, media, replyToMessageId, mentions }) => {
-    if (permission(account, chatId) !== 'read_send') return failure('This chat is not set to Read and send')
-    if (mentions.some(id => !allowed(account, id))) return failure('A mentioned contact is blocked')
+    const target = store.canonical(chatId)
+    const isGroup = target.endsWith('@g.us')
+    function authorized() {
+      try {
+        const grant = authenticate()
+        return grant.account === account && grant.canSend !== false && store.canonical(chatId) === target &&
+          permission(account, target) === 'read_send' && (isGroup || mentions.every(id => allowed(account, id)))
+      } catch { return false }
+    }
+    if (permission(account, target) !== 'read_send') return failure('This chat is not set to Read and send')
+    if (!isGroup && mentions.some(id => !allowed(account, id))) return failure('A mentioned contact is blocked')
+    if (!authorized()) return failure('WhatsApp send authorization changed')
     if (!text?.trim() && !media) return failure('Provide text or media')
     if (account.status.state !== 'connected') return failure('WhatsApp account is disconnected')
+    const replySource = replyToMessageId ? store.messageSource(target, replyToMessageId) : undefined
+    if (replyToMessageId && !replySource) return failure('Reply target is not synced in the requested chat')
     try {
-      const payload = { text, replyToMessageId, mentions, ...(media ? { media: decodeMedia(media) } : {}) }
-      const { id } = await account.adapter.sendMessage(store.canonical(chatId), payload)
+      let mentionIds = mentions
+      if (isGroup && mentions.length) {
+        const { members } = await account.adapter.chatDetails(target, reference)
+        mentionIds = []
+        for (const id of new Set(mentions)) {
+          const matches = members.filter(member => store.canonical(member) === store.canonical(id))
+          const member = members.includes(id) ? id : matches.length === 1 ? matches[0] : undefined
+          if (!member) return failure('A mention could not be verified in the target group. Use a member ID from get_chat_details.')
+          const marker = '@' + member.split('@')[0]
+          const markers = text?.match(/@[a-z0-9._-]+(?=\b)/gi) ?? []
+          if (!markers.includes(marker)) return failure('Use the @number marker matching the member ID returned by get_chat_details.')
+          mentionIds.push(member)
+        }
+      }
+      const payload = {
+        text, mentions: mentionIds, authorized, ...(media ? { media: decodeMedia(media) } : {}),
+        ...(replySource ? { replySource, replyAddresses: store.messageAddresses(target) } : {}),
+      }
+      const { id } = await account.adapter.sendMessage(target, payload)
       return success({ id })
     } catch (error) {
       if (error instanceof RequestError) return failure(error.message)
+      if (error.publicMessage) return failure(error.publicMessage)
       const id = reference
       logFailure(logger, 'whatsapp.send_message', error, { account: account.slug, requestId: id })
       return failure(`Could not confirm the send. Check WhatsApp before retrying to avoid a duplicate. Reference ${id}.`)

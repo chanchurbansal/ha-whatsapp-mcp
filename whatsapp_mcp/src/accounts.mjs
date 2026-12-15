@@ -167,7 +167,7 @@ export function openAccounts(dataDir, adapterFactory, logger, cacheOptions) {
   }
 }
 
-export async function describeChat(account, chatId, visible = () => true, logger = console, requestId) {
+export async function describeChat(account, chatId, logger = console, requestId) {
   const { store } = account
   const id = store.canonical(chatId)
   const isGroup = id.endsWith('@g.us')
@@ -178,8 +178,7 @@ export async function describeChat(account, chatId, visible = () => true, logger
     const details = await account.adapter.chatDetails(id, requestId)
     if (!isGroup) return { ...base, detailsAvailable: true, about: details.about,
       ...(details.aboutUnavailable ? { aboutUnavailable: true, request_id: requestId } : {}) }
-    const members = [...new Set(details.members.map(store.canonical))]
-      .filter(visible)
+    const members = [...new Set(details.members)]
       .map(memberId => ({ id: memberId, name: store.knownName(memberId), phoneNumber: phoneNumber(memberId) }))
     return { ...base, name: details.name ?? base.name, detailsAvailable: true,
       description: details.description, members }

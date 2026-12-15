@@ -71,13 +71,13 @@ WhatsApp can identify the same contact by a phone-number ID and a linked ID. A r
 | --- | --- |
 | `get_connection_status` | Read this profile’s last reported state, pairing requirement and up to 32 recent connection events. |
 | `list_chats` | Browse permitted synced chats in recent-activity order. Search by name, emoji, phone number, or chat ID. |
-| `get_chat_details` | Read a contact’s WhatsApp About or a group’s description and permitted members when WhatsApp makes them available. |
+| `get_chat_details` | Read a contact’s WhatsApp About or a permitted group’s description and members when WhatsApp makes them available. Direct-chat access is separate and is not granted by group membership. |
 | `list_contacts` | Browse permitted synced contacts, with optional search and pagination. |
 | `read_messages` | Read messages in one permitted chat, with optional text search. |
 | `download_attachment` | Download one attachment on explicit request. Pass the synced message's `chatId` and its `id` as `messageId`. Requires read permission. |
 | `search_messages` | Search message text across the permitted local cache; it does not fetch additional WhatsApp history. |
 | `list_incoming_messages` | Drain incoming and outgoing messages across permitted chats in first-persisted order, using a resumable cursor. Original message timestamps older than two hours are excluded. |
-| `send_message` | Send text or supported media, optionally as a reply or with permitted contact mentions. Include WhatsApp `@number` markers in the text for IDs passed in `mentions`. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit approval of the exact chat, content, quoted message, media, and mentions before each call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
+| `send_message` | Send text or supported media, optionally as a reply or with mentions. For group mentions, use member IDs from `get_chat_details` with matching WhatsApp `@number` markers in the text. The target group must include each mentioned member. Requires the `whatsapp:send` OAuth scope and the chat's Read and send permission. Get explicit approval of the exact chat, content, quoted message, media, and mentions before each call. Pass media as canonical base64 with its MIME type. The decoded media limit is 16 MiB. |
 | `send_poll`, `vote_in_poll`, `get_poll_results` | Create polls, vote, and read poll votes in permitted chats. Writes require Read and send permission and explicit approval for each action. |
 | `react_to_message` | Add or replace a reaction on a message or voice note using its chat ID and message ID. Pass an empty emoji to remove your reaction. Requires Read and send permission and explicit approval of the target and emoji. |
 | `create_event`, `respond_to_event`, `list_events` | Create scheduled events, RSVP, and list event messages available in the local cache. Event listing reflects synced messages from this release onward; older cached rows are not backfilled. Writes require Read and send permission and explicit approval. |

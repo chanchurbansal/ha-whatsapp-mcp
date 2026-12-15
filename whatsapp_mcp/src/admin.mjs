@@ -127,7 +127,7 @@ export function adminHandler(accounts, ingressOnly, oauth, onAccountsChanged = a
     if (operation === 'chat-details' && method === 'GET') {
       const id = searchParams.get('id')
       if (!isChatId(id)) throw new RequestError(400, 'Provide a valid chat ID')
-      return json(res, 200, await describeChat(account, id, undefined, logger, req.requestId))
+      return json(res, 200, await describeChat(account, id, logger, req.requestId))
     }
     if (operation === 'chats' && method === 'PUT') {
       const { chatId, policy } = objectBody(await readJson(req, 4096))

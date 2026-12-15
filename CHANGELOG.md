@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3
+
+- Show members of permitted groups without opening their direct chats. Verify mentions against the target group’s current membership.
+- Use the original WhatsApp message key when quoting synced messages, including photos. Do not fall back to an unquoted send.
+
 ## 1.2.2
 
 - Classify HTTP 400 responses from MCP requests without recording payloads or credentials. Request validation and response codes are unchanged.

@@ -483,7 +483,8 @@ test('chat search sorts by recent activity and profile details respect member ac
   }
   const group = toolData(await app.tool(account, 'get_chat_details', { chatId: FAMILY }));
   assert.equal(group.description, 'Weekend plans');
-  assert.deepEqual(group.members.map(({ id }) => id), [ALICE]);
+  assert.deepEqual(group.members.map(({ id }) => id), [ALICE_LID, BOB]);
+  assert.equal(group.members[0].phoneNumber, null);
   assert.equal(toolData(await app.tool(account, 'get_chat_details', { chatId: ALICE })).about, 'Available ☀️');
   assertToolDenied(await app.tool(account, 'get_chat_details', { chatId: BOB }));
 });
@@ -714,4 +715,46 @@ test('MCP 400 diagnostics classify rejected requests without recording client va
   assert.equal(records[3].id_type, 'string');
   assert.ok(!JSON.stringify(records).includes('private-marker'));
   assert.ok(!JSON.stringify(records).includes(account.token));
+});
+
+test('group membership and mentions do not open a member’s blocked direct chat', async t => {
+  const app = await fixture(t);
+  const account = await app.account('Group-mentions');
+  const adapter = app.adapter(account);
+  adapter.events.onAliases([{ lid: ALICE_LID, pn: ALICE }]);
+  const details = () => app.tool(account, 'get_chat_details', { chatId: FAMILY });
+  const mention = (member, chatId = FAMILY) => app.tool(account, 'send_message', {
+    chatId, text: 'Hello @' + member.split('@')[0] + '!', mentions: [member],
+  });
+  assertToolDenied(await details());
+  await app.policy(account, FAMILY, 'read');
+  assert.deepEqual(toolData(await details()).members.map(m => m.id), [ALICE_LID, BOB]);
+  assertToolDenied(await mention(ALICE_LID));
+  await app.policy(account, FAMILY, 'read_send');
+  assert.deepEqual(toolData(await mention(ALICE_LID)), { id: 'sent-message' });
+  assert.deepEqual(adapter.calls.at(-1).message.mentions, [ALICE_LID]);
+  assertToolDenied(await mention('12345@lid'));
+  assertToolDenied(await app.tool(account, 'read_messages', { chatId: ALICE }));
+  assertToolDenied(await app.tool(account, 'get_chat_details', { chatId: ALICE }));
+  assertToolDenied(await mention(BOB, ALICE));
+  assert.equal(adapter.calls.length, 1);
+});
+
+test('quoted sends use the synced message from the authorized chat only', async t => {
+  const app = await fixture(t);
+  const account = await app.account('Quoted-sends');
+  const adapter = app.adapter(account);
+  const webId = 'false_' + FAMILY + '_test-photo_' + ALICE_LID;
+  adapter.events.onMessages([{ chatId: FAMILY, id: 'test-photo', webId,
+    timestamp: 100, fromMe: false, senderId: ALICE_LID, mediaType: 'image' }]);
+  const reply = chatId => app.tool(account, 'send_message', {
+    chatId, text: 'A test reply', replyToMessageId: 'test-photo',
+  });
+  await app.policy(account, FAMILY, 'read_send');
+  await app.policy(account, ALICE, 'read_send');
+  assertToolDenied(await reply(ALICE));
+  assert.deepEqual(toolData(await reply(FAMILY)), { id: 'sent-message' });
+  assert.equal(adapter.calls.length, 1);
+  assert.equal(adapter.calls[0].message.replySource.webId, webId);
+  assert.deepEqual(adapter.calls[0].message.replyAddresses, [FAMILY]);
 });

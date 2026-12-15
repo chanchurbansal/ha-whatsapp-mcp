@@ -45,7 +45,7 @@ function messageKeys({ chatId, id, fromMe, senderId }) {
     ? [`${base}_${webId(senderId)}`, base] : [base]
 }
 
-function reactionKeys(source, addresses) {
+function lookupKeys(source, addresses) {
   const keys = new Set(source.webId ? [source.webId] : [])
   const directions = source.fromMe == null ? [false, true] : [Boolean(source.fromMe)]
   for (const chatId of new Set([source.chatId, ...addresses])) {
@@ -653,7 +653,7 @@ export function createWhatsAppAdapter({
         return {
           name: target.name ?? null,
           description: target.description ?? null,
-          members: (target.participants ?? []).map(({ id }) => normalizeId(id)).filter(isPerson),
+          members: [...new Set((target.participants ?? []).map(member => authorId(member?.id ?? member)).filter(isPerson))],
         };
       }
 
@@ -719,26 +719,46 @@ export function createWhatsAppAdapter({
       }
       return null
     },
-    async sendMessage(chatId, { text, media, replyToMessageId, mentions = [] }) {
+    async sendMessage(chatId, { text, media, replySource, replyAddresses = [chatId], mentions = [], authorized = () => true }) {
       const active = connectedClient();
-      const target = webId(chatId);
-      let quotedMessageId
-      if (replyToMessageId) {
-        const quoted = await findMessageInChat(active, chatId, replyToMessageId)
-        if (!quoted) throw new Error('Reply target was not found in the requested chat.')
-        quotedMessageId = quoted.id._serialized
+      let target = webId(chatId);
+      let quotedMessageId;
+      if (replySource) {
+        for (const key of lookupKeys(replySource, replyAddresses)) {
+          let quoted;
+          try { quoted = await active.getMessageById(key); } catch { continue; }
+          const remote = messageChatId(quoted);
+          if (!replyAddresses.includes(remote) || quoted?.id?.id !== replySource.id ||
+              (replySource.fromMe != null && Boolean(quoted.fromMe) !== Boolean(replySource.fromMe)) ||
+              (chatId.endsWith('@g.us') && replySource.senderId && quoted.author &&
+                authorId(quoted.author) !== authorId(replySource.senderId)) ||
+              !quoted.id._serialized) continue;
+          quotedMessageId = quoted.id._serialized;
+          target = webId(remote);
+          break;
+        }
+        if (!quotedMessageId) {
+          const error = new Error('Reply target was not found in the requested chat.');
+          error.publicMessage = 'Nothing was sent. The synced reply target is unavailable in WhatsApp.';
+          throw error;
+        }
       }
       const content = media
         ? new library.MessageMedia(media.mimeType, Buffer.from(media.data).toString('base64'))
         : text;
       const options = {
         ...(media && text ? { caption: text } : {}),
-        ...(quotedMessageId ? { quotedMessageId } : {}),
+        ...(quotedMessageId ? { quotedMessageId, ignoreQuoteErrors: false } : {}),
         ...(mentions.length ? { mentions: mentions.map(webId) } : {}),
         ...(media?.type === 'ptt' ? { sendAudioAsVoice: true } : {}),
         ...(media?.type === 'document' ? { sendMediaAsDocument: true, filename: media.filename } : {}),
         ...(media?.type === 'sticker' ? { sendMediaAsSticker: true } : {}),
       };
+      if (active !== connectedClient() || !authorized()) {
+        const error = new Error('Session or chat permission changed before sending.');
+        error.publicMessage = 'Nothing was sent. The session or chat permission changed.';
+        throw error;
+      }
       const sent = await active.sendMessage(target, content, Object.keys(options).length ? options : undefined);
       const id = sent?.id?.id ?? sent?.id?._serialized;
       if (!id) throw new Error('WhatsApp did not confirm the send.');
@@ -804,7 +824,7 @@ export function createWhatsAppAdapter({
         ...(lastFailure ? { last_failure: lastFailure } : {}),
       }, outcome === 'resolved' ? 'info' : 'warn')
 
-      for (const key of reactionKeys(source, addresses)) {
+      for (const key of lookupKeys(source, addresses)) {
         attempts++
         let message
         try {
