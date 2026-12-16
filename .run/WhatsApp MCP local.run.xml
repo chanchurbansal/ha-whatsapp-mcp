@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="WhatsApp MCP local" type="js.build_tools.npm" factoryName="npm">
+    <package-json value="$PROJECT_DIR$/whatsapp_mcp/package.json" />
+    <command value="run" />
+    <scripts>
+      <script value="start" />
+    </scripts>
+    <node-interpreter value="project" />
+    <envs><env name="DATA_DIR" value="./data" /></envs>
+    <method v="2" />
+  </configuration>
+</component>

@@ -142,4 +142,6 @@ npm test
 DATA_DIR=./data npm start
 ```
 
+In IntelliJ IDEA, open the repository root with the JavaScript and Node.js plugins enabled. Select Node.js 24 or later as the project runtime and run `npm install` in `whatsapp_mcp`. Choose **WhatsApp MCP tests** to run the suite or **WhatsApp MCP local** to start the server with data in `whatsapp_mcp/data`.
+
 Open `http://127.0.0.1:8099` for local administration and connect your MCP client to port 8098. Local development binds both listeners to loopback. Linked-device keys and synced data are stored in the app's persistent data directory. Use synthetic fixtures in tests and keep runtime data out of Git.

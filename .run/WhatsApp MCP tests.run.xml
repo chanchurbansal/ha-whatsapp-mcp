@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="WhatsApp MCP tests" type="js.build_tools.npm" factoryName="npm">
+    <package-json value="$PROJECT_DIR$/whatsapp_mcp/package.json" />
+    <command value="run" />
+    <scripts>
+      <script value="test" />
+    </scripts>
+    <node-interpreter value="project" />
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>
